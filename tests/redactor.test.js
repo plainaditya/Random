@@ -4,9 +4,12 @@ const assert = require('node:assert/strict');
 const {
   normalizeRect,
   clampRect,
+  getBrushBounds,
   hitTestLayer,
   hitTestHandle,
   applyHandleDrag,
+  nudgeLayer,
+  duplicateLayer,
   remapLayersForCrop,
   HistoryStack
 } = require('../src/core/redactor');
@@ -82,4 +85,38 @@ test('HistoryStack manages undo/redo and preserves sourceCanvas object reference
   history.push({ sourceCanvas: mockCanvasA, layers: [{ id: 1 }, { id: 2 }] });
   assert.equal(history.canRedo(), false);
   assert.equal(history.current().layers.length, 2);
+});
+
+test('supports brush bounds, hit-testing, nudging, duplicating, and text callout layers', () => {
+  const brush = {
+    id: 10,
+    type: 'brush',
+    mode: 'pixelate',
+    radius: 15,
+    points: [
+      { x: 50, y: 50 },
+      { x: 120, y: 80 }
+    ]
+  };
+  const textLayer = { id: 11, type: 'text', x: 250, y: 120, text: 'REDACTED', fontSize: 16 };
+
+  assert.deepEqual(getBrushBounds(brush), { x: 35, y: 35, width: 100, height: 60 });
+  assert.equal(hitTestLayer([brush, textLayer], 85, 65)?.id, 10);
+  assert.equal(hitTestLayer([brush, textLayer], 255, 122)?.id, 11);
+
+  const nudged = nudgeLayer(brush, 10, -5, 400, 400);
+  assert.deepEqual(nudged.points, [
+    { x: 60, y: 45 },
+    { x: 130, y: 75 }
+  ]);
+
+  const dup = duplicateLayer(textLayer, 99, 400, 400);
+  assert.equal(dup.id, 99);
+  assert.equal(dup.x, 268);
+  assert.equal(dup.y, 138);
+
+  const cropped = remapLayersForCrop([brush, textLayer], { x: 40, y: 40, width: 250, height: 150 });
+  assert.equal(cropped.length, 2);
+  assert.equal(cropped[0].points[0].x, 10);
+  assert.equal(cropped[1].x, 210);
 });

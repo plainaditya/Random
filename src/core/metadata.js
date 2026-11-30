@@ -434,6 +434,8 @@
     const segments = scanJpegSegments(bytes);
     const tags = [];
     const foundSegments = [];
+    const byteMap = [{ label: 'SOI', kind: 'safe', start: 0, end: 2, bytes: 2 }];
+    let rawXmp = '';
     let width = 0;
     let height = 0;
     let orientation = 1;
@@ -442,31 +444,38 @@
 
     for (const seg of segments) {
       const m = seg.marker;
+      const segSize = seg.end - seg.start;
       const payload = bytes.subarray(seg.dataStart, seg.dataEnd);
 
       // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11
       if ((m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7) || (m >= 0xc9 && m <= 0xcb)) {
-        const dims = parseJpegDimensions(bytes, seg.start, seg.end - seg.start);
+        const dims = parseJpegDimensions(bytes, seg.start, segSize);
         if (dims) {
           width = dims.width;
           height = dims.height;
         }
+        byteMap.push({ label: `SOF${m - 0xc0}`, kind: 'safe', start: seg.start, end: seg.end, bytes: segSize });
+        continue;
       }
 
       if (m === 0xe1) {
-        metadataByteCount += seg.end - seg.start;
+        metadataByteCount += segSize;
         if (payload.length >= 6 && matchPrefix(payload, 0, 'Exif') && payload[4] === 0 && payload[5] === 0) {
-          foundSegments.push({ type: 'APP1 (EXIF)', bytes: seg.end - seg.start });
+          foundSegments.push({ type: 'APP1 (EXIF)', bytes: segSize });
+          byteMap.push({ label: 'APP1 EXIF', kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
           const parsed = parseTiffExif(payload.subarray(6));
           tags.push(...parsed.tags);
           if (parsed.orientation) orientation = parsed.orientation;
           if (parsed.gpsCoordinates) gpsCoordinates = parsed.gpsCoordinates;
         } else if (matchPrefix(payload, 0, 'http://ns.adobe.com/xap/1.0/')) {
-          foundSegments.push({ type: 'APP1 (XMP)', bytes: seg.end - seg.start });
+          foundSegments.push({ type: 'APP1 (XMP)', bytes: segSize });
+          byteMap.push({ label: 'APP1 XMP', kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
           const xml = utf8Decoder.decode(payload.subarray(29));
+          rawXmp += (rawXmp ? '\n' : '') + xml.trim();
           tags.push(...parseXmpTags(xml));
         } else {
-          foundSegments.push({ type: 'APP1', bytes: seg.end - seg.start });
+          foundSegments.push({ type: 'APP1', bytes: segSize });
+          byteMap.push({ label: 'APP1', kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
           tags.push({
             source: 'APP1',
             category: 'Embedded',
@@ -476,8 +485,9 @@
           });
         }
       } else if (m === 0xed) {
-        metadataByteCount += seg.end - seg.start;
-        foundSegments.push({ type: 'APP13 (IPTC/Photoshop)', bytes: seg.end - seg.start });
+        metadataByteCount += segSize;
+        foundSegments.push({ type: 'APP13 (IPTC/Photoshop)', bytes: segSize });
+        byteMap.push({ label: 'APP13 IPTC', kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
         tags.push({
           source: 'IPTC',
           category: 'Identity',
@@ -486,8 +496,9 @@
           risk: 'medium'
         });
       } else if (m === 0xfe) {
-        metadataByteCount += seg.end - seg.start;
-        foundSegments.push({ type: 'COM (Comment)', bytes: seg.end - seg.start });
+        metadataByteCount += segSize;
+        foundSegments.push({ type: 'COM (Comment)', bytes: segSize });
+        byteMap.push({ label: 'COM', kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
         const text = utf8Decoder.decode(payload).replace(/\0+/g, '').trim();
         tags.push({
           source: 'COM',
@@ -497,8 +508,9 @@
           risk: 'medium'
         });
       } else if ((m >= 0xe3 && m <= 0xec) || m === 0xef) {
-        metadataByteCount += seg.end - seg.start;
-        foundSegments.push({ type: `APP${m - 0xe0}`, bytes: seg.end - seg.start });
+        metadataByteCount += segSize;
+        foundSegments.push({ type: `APP${m - 0xe0}`, bytes: segSize });
+        byteMap.push({ label: `APP${m - 0xe0}`, kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
         tags.push({
           source: `APP${m - 0xe0}`,
           category: 'Embedded',
@@ -507,8 +519,9 @@
           risk: 'low'
         });
       } else if (m === 0xe2 && !matchPrefix(payload, 0, 'ICC_PROFILE')) {
-        metadataByteCount += seg.end - seg.start;
-        foundSegments.push({ type: 'APP2', bytes: seg.end - seg.start });
+        metadataByteCount += segSize;
+        foundSegments.push({ type: 'APP2', bytes: segSize });
+        byteMap.push({ label: 'APP2', kind: 'privacy', start: seg.start, end: seg.end, bytes: segSize });
         tags.push({
           source: 'APP2',
           category: 'Embedded',
@@ -516,10 +529,17 @@
           value: `${payload.length} bytes`,
           risk: 'low'
         });
+      } else if (m === 0xda) {
+        byteMap.push({ label: 'SOS Image Data', kind: 'image', start: seg.start, end: seg.end, bytes: segSize });
+      } else if (m === 0xd9) {
+        byteMap.push({ label: 'EOI', kind: 'safe', start: seg.start, end: seg.end, bytes: segSize });
+      } else {
+        const name = m === 0xe0 ? 'APP0 JFIF' : m === 0xe2 ? 'APP2 ICC' : m === 0xdb ? 'DQT' : m === 0xc4 ? 'DHT' : `0x${m.toString(16).toUpperCase()}`;
+        byteMap.push({ label: name, kind: 'safe', start: seg.start, end: seg.end, bytes: segSize });
       }
     }
 
-    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, rawSegments: segments };
+    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, rawSegments: segments };
   }
 
   function scanPngChunks(bytes) {
@@ -550,6 +570,8 @@
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const tags = [];
     const foundSegments = [];
+    const byteMap = [{ label: 'PNG Sig', kind: 'safe', start: 0, end: 8, bytes: 8 }];
+    let rawXmp = '';
     let width = 0;
     let height = 0;
     let orientation = 1;
@@ -557,24 +579,27 @@
     let metadataByteCount = 0;
 
     for (const chunk of chunks) {
+      const chunkLen = chunk.end - chunk.start;
       const data = bytes.subarray(chunk.dataStart, chunk.dataEnd);
       if (chunk.type === 'IHDR' && data.length >= 8) {
         width = view.getUint32(chunk.dataStart, false);
         height = view.getUint32(chunk.dataStart + 4, false);
+        byteMap.push({ label: 'IHDR', kind: 'safe', start: chunk.start, end: chunk.end, bytes: chunkLen });
       } else if (chunk.type === 'tEXt') {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'tEXt', bytes: chunk.end - chunk.start });
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'tEXt', bytes: chunkLen });
+        byteMap.push({ label: 'tEXt', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
         const nul = data.indexOf(0);
         const key = nul >= 0 ? latinDecoder.decode(data.subarray(0, nul)) : 'Text';
         const val = nul >= 0 ? latinDecoder.decode(data.subarray(nul + 1)) : latinDecoder.decode(data);
         const risk = /author|email|path|user|gps|location|secret|owner|device/i.test(key) ? 'high' : 'medium';
         tags.push({ source: 'PNG tEXt', category: 'Text Chunk', key, value: val, risk });
       } else if (chunk.type === 'iTXt') {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'iTXt', bytes: chunk.end - chunk.start });
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'iTXt', bytes: chunkLen });
+        byteMap.push({ label: 'iTXt', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
         const nul1 = data.indexOf(0);
         const key = nul1 >= 0 ? utf8Decoder.decode(data.subarray(0, nul1)) : 'iTXt';
-        // skip compFlag, compMethod, langTag\0, translatedKeyword\0
         let cursor = nul1 >= 0 ? nul1 + 3 : 0;
         const nulLang = cursor < data.length ? data.indexOf(0, cursor) : -1;
         if (nulLang >= 0) cursor = nulLang + 1;
@@ -582,6 +607,7 @@
         if (nulTrans >= 0) cursor = nulTrans + 1;
         const text = utf8Decoder.decode(data.subarray(cursor));
         if (/<\?xpacket|<x:xmpmeta/i.test(text)) {
+          rawXmp += (rawXmp ? '\n' : '') + text.trim();
           tags.push(...parseXmpTags(text));
         } else {
           tags.push({
@@ -593,8 +619,9 @@
           });
         }
       } else if (chunk.type === 'zTXt') {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'zTXt', bytes: chunk.end - chunk.start });
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'zTXt', bytes: chunkLen });
+        byteMap.push({ label: 'zTXt', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
         const nul = data.indexOf(0);
         const key = nul >= 0 ? latinDecoder.decode(data.subarray(0, nul)) : 'zTXt';
         tags.push({
@@ -605,23 +632,33 @@
           risk: 'medium'
         });
       } else if (chunk.type === 'eXIf') {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'eXIf', bytes: chunk.end - chunk.start });
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'eXIf', bytes: chunkLen });
+        byteMap.push({ label: 'eXIf', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
         const tiff = matchPrefix(data, 0, 'Exif') && data.length > 6 ? data.subarray(6) : data;
         const parsed = parseTiffExif(tiff);
         tags.push(...parsed.tags);
         if (parsed.orientation) orientation = parsed.orientation;
         if (parsed.gpsCoordinates) gpsCoordinates = parsed.gpsCoordinates;
       } else if (chunk.type === 'tIME' && data.length >= 7) {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'tIME', bytes: chunk.end - chunk.start });
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'tIME', bytes: chunkLen });
+        byteMap.push({ label: 'tIME', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
         const year = (data[0] << 8) | data[1];
         const iso = `${year}-${String(data[2]).padStart(2, '0')}-${String(data[3]).padStart(2, '0')} ${String(data[4]).padStart(2, '0')}:${String(data[5]).padStart(2, '0')}:${String(data[6]).padStart(2, '0')} UTC`;
         tags.push({ source: 'PNG tIME', category: 'Timestamp', key: 'ModificationTime', value: iso, risk: 'medium' });
+      } else {
+        byteMap.push({
+          label: chunk.type,
+          kind: chunk.type === 'IDAT' ? 'image' : 'safe',
+          start: chunk.start,
+          end: chunk.end,
+          bytes: chunkLen
+        });
       }
     }
 
-    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, rawChunks: chunks };
+    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, rawChunks: chunks };
   }
 
   function scanWebpChunks(bytes) {
@@ -650,6 +687,8 @@
     const chunks = scanWebpChunks(bytes);
     const tags = [];
     const foundSegments = [];
+    const byteMap = [{ label: 'RIFF WEBP', kind: 'safe', start: 0, end: 12, bytes: 12 }];
+    let rawXmp = '';
     let width = 0;
     let height = 0;
     let orientation = 1;
@@ -657,26 +696,40 @@
     let metadataByteCount = 0;
 
     for (const chunk of chunks) {
+      const chunkLen = chunk.end - chunk.start;
       const data = bytes.subarray(chunk.dataStart, chunk.dataEnd);
       if (chunk.type === 'VP8X' && data.length >= 10) {
         width = 1 + (data[4] | (data[5] << 8) | (data[6] << 16));
         height = 1 + (data[7] | (data[8] << 8) | (data[9] << 16));
+        byteMap.push({ label: 'VP8X', kind: 'safe', start: chunk.start, end: chunk.end, bytes: chunkLen });
       } else if (chunk.type === 'EXIF') {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'EXIF', bytes: chunk.end - chunk.start });
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'EXIF', bytes: chunkLen });
+        byteMap.push({ label: 'EXIF', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
         const tiff = matchPrefix(data, 0, 'Exif') && data.length > 6 ? data.subarray(6) : data;
         const parsed = parseTiffExif(tiff);
         tags.push(...parsed.tags);
         if (parsed.orientation) orientation = parsed.orientation;
         if (parsed.gpsCoordinates) gpsCoordinates = parsed.gpsCoordinates;
       } else if (chunk.type === 'XMP ') {
-        metadataByteCount += chunk.end - chunk.start;
-        foundSegments.push({ type: 'XMP ', bytes: chunk.end - chunk.start });
-        tags.push(...parseXmpTags(utf8Decoder.decode(data)));
+        metadataByteCount += chunkLen;
+        foundSegments.push({ type: 'XMP ', bytes: chunkLen });
+        byteMap.push({ label: 'XMP', kind: 'privacy', start: chunk.start, end: chunk.end, bytes: chunkLen });
+        const xml = utf8Decoder.decode(data);
+        rawXmp += (rawXmp ? '\n' : '') + xml.trim();
+        tags.push(...parseXmpTags(xml));
+      } else {
+        byteMap.push({
+          label: chunk.type.trim(),
+          kind: chunk.type.startsWith('VP8') || chunk.type === 'ALPH' ? 'image' : 'safe',
+          start: chunk.start,
+          end: chunk.end,
+          bytes: chunkLen
+        });
       }
     }
 
-    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, rawChunks: chunks };
+    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, rawChunks: chunks };
   }
 
   function computeRiskLevel(tags) {
@@ -701,7 +754,9 @@
       gpsCoordinates: null,
       metadataByteCount: 0,
       tags: [],
-      segments: []
+      segments: [],
+      byteMap: [],
+      rawXmp: ''
     };
 
     if (format === 'jpeg') details = inspectJpeg(bytes);
@@ -719,8 +774,21 @@
       metadataByteCount: details.metadataByteCount,
       riskLevel,
       tags: details.tags,
-      segments: details.segments
+      segments: details.segments,
+      byteMap: details.byteMap || [],
+      rawXmp: details.rawXmp || ''
     };
+  }
+
+  async function sha256Hex(inputBytes) {
+    const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+    return '';
   }
 
   function concatSlices(slices) {
@@ -871,6 +939,7 @@
     inspectImageMetadata,
     scrubImageMetadata,
     injectPngTextChunks,
-    injectJpegApp1
+    injectJpegApp1,
+    sha256Hex
   };
 });

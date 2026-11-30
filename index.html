@@ -52,6 +52,9 @@
         <button id="btn-shortcuts" class="icon-btn" type="button" title="Keyboard Shortcuts (?)">
           <span data-icon="help"></span>
         </button>
+        <button id="btn-panic-wipe" class="icon-btn danger-btn" type="button" title="Panic Wipe — Shred Image &amp; Memory (Shift+Esc)">
+          <span data-icon="shred"></span>
+        </button>
         <button id="btn-header-export" class="primary-btn" type="button" disabled>
           <span data-icon="download"></span>
           <span>Export Clean</span>
@@ -69,6 +72,10 @@
             <span data-icon="cursor"></span>
             <span class="tool-shortcut">V</span>
           </button>
+          <button class="tool-btn" data-tool="snap" type="button" title="Magic Line Snap — 1-Click Text/Token Redact (L)">
+            <span data-icon="wand"></span>
+            <span class="tool-shortcut">L</span>
+          </button>
           <button class="tool-btn" data-tool="pixelate" type="button" title="Block Pixelate Redaction — Irreversible (P)">
             <span data-icon="pixelate"></span>
             <span class="tool-shortcut">P</span>
@@ -80,6 +87,10 @@
           <button class="tool-btn" data-tool="noise" type="button" title="Cryptographic Noise Redaction — Irreversible (N)">
             <span data-icon="noise"></span>
             <span class="tool-shortcut">N</span>
+          </button>
+          <button class="tool-btn" data-tool="brush" type="button" title="Freehand Redaction Brush (F)">
+            <span data-icon="brush"></span>
+            <span class="tool-shortcut">F</span>
           </button>
           <button class="tool-btn" data-tool="blur" type="button" title="Gaussian Blur (G)">
             <span data-icon="blur"></span>
@@ -95,6 +106,10 @@
           <button class="tool-btn" data-tool="arrow" type="button" title="Callout Arrow (A)">
             <span data-icon="arrow"></span>
             <span class="tool-shortcut">A</span>
+          </button>
+          <button class="tool-btn" data-tool="text" type="button" title="Text Callout Pill (T)">
+            <span data-icon="text"></span>
+            <span class="tool-shortcut">T</span>
           </button>
           <button class="tool-btn" data-tool="step" type="button" title="Numbered Step Badge (S)">
             <span data-icon="step"></span>
@@ -201,6 +216,13 @@
               </div>
             </div>
 
+            <!-- Compare Mode Switcher -->
+            <div id="compare-mode-bar" class="crop-bar hidden">
+              <button id="btn-compare-curtain" class="seg-btn active" type="button" style="padding:4px 10px;">Curtain Split</button>
+              <button id="btn-compare-diff" class="seg-btn" type="button" style="padding:4px 10px;">Pixel Diff Heatmap</button>
+              <span id="compare-diff-stat" class="mono hidden" style="font-size:11px;color:#34d399;padding:0 6px;"></span>
+            </div>
+
             <!-- Crop Confirm Floating Toolbar -->
             <div id="crop-bar" class="crop-bar hidden">
               <span id="crop-dims-label" class="mono" style="font-size:11.5px;color:#94a3b8;">Drag to select crop</span>
@@ -246,6 +268,28 @@
                   </div>
                   <div class="risk-banner-sub">Load or paste an image to inspect binary EXIF, XMP, and PNG text chunks.</div>
                 </div>
+                <div id="forensics-hash-row" class="hash-chip hidden">
+                  <span style="color:var(--text-muted);">SHA-256</span>
+                  <span id="forensics-sha256" class="mono"></span>
+                </div>
+                <div id="forensics-byte-map-wrap" class="hidden" style="display:flex;flex-direction:column;gap:5px;">
+                  <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-muted);">
+                    <span>Binary File Map</span>
+                    <button id="btn-view-xmp" class="link-btn hidden" type="button">View Raw XMP</button>
+                  </div>
+                  <div id="forensics-byte-map" class="byte-map-bar"></div>
+                  <div id="forensics-byte-legend" class="byte-map-legend"></div>
+                </div>
+                <div id="forensics-gps-card" class="gps-card hidden">
+                  <div class="panel-title">
+                    <span style="color:#f87171;">GPS Location Exposed</span>
+                    <span id="gps-coords-short" class="mono"></span>
+                  </div>
+                  <svg id="gps-world-svg" viewBox="0 0 360 180" class="gps-svg" aria-label="Offline GPS Coordinate Plot"></svg>
+                  <div style="font-size:11px;color:var(--text-secondary);">
+                    Plotted 100% offline. Anyone with these raw coordinates can locate where the photo was taken.
+                  </div>
+                </div>
                 <div id="forensics-actions" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
                   <button id="btn-lossless-scrub" class="secondary-btn" type="button">
                     <span data-icon="shield"></span>
@@ -273,12 +317,60 @@
             <div id="tab-tool" class="inspector-tab-pane hidden">
               <div class="panel-card">
                 <div class="panel-title">
+                  <span>Quick Studio Presets</span>
+                </div>
+                <div class="preset-row">
+                  <button id="preset-bug-report" class="preset-btn" type="button">Bug Report</button>
+                  <button id="preset-strict-secret" class="preset-btn" type="button">Strict Secret</button>
+                  <button id="preset-social-clean" class="preset-btn" type="button">Confidential</button>
+                </div>
+              </div>
+
+              <div class="panel-card" style="margin-top:12px;">
+                <div class="panel-title">
                   <span>Active Tool Settings</span>
                   <span id="active-tool-badge" class="mono">Select</span>
                 </div>
 
                 <div id="tool-security-note" class="security-note safe">
                   Select an existing redaction box to adjust or delete it.
+                </div>
+
+                <div id="ctrl-snap-mode" class="control-row hidden">
+                  <span class="control-label">Snap Redaction Style</span>
+                  <div class="segmented" id="snap-mode-segmented">
+                    <button class="seg-btn active" data-snap-mode="pixelate" type="button">Pixelate</button>
+                    <button class="seg-btn" data-snap-mode="solid" type="button">Blackout</button>
+                    <button class="seg-btn" data-snap-mode="noise" type="button">Noise</button>
+                  </div>
+                </div>
+
+                <div id="ctrl-brush-mode" class="control-row hidden">
+                  <span class="control-label">Brush Mode</span>
+                  <div class="segmented" id="brush-mode-segmented" style="grid-template-columns:repeat(4,1fr);">
+                    <button class="seg-btn active" data-brush-mode="pixelate" type="button">Pixel</button>
+                    <button class="seg-btn" data-brush-mode="solid" type="button">Solid</button>
+                    <button class="seg-btn" data-brush-mode="noise" type="button">Noise</button>
+                    <button class="seg-btn" data-brush-mode="blur" type="button">Blur</button>
+                  </div>
+                </div>
+
+                <div id="ctrl-brush-radius" class="control-row hidden">
+                  <label class="control-label" for="range-brush-radius">
+                    <span>Brush Radius</span>
+                    <strong id="val-brush-radius">18 px</strong>
+                  </label>
+                  <input id="range-brush-radius" type="range" min="8" max="60" step="2" value="18" />
+                </div>
+
+                <div id="ctrl-text-callout" class="control-row hidden">
+                  <label class="control-label" for="input-text-callout"><span>Callout Label Text</span></label>
+                  <input id="input-text-callout" class="text-input" type="text" value="API KEY REDACTED" placeholder="Enter label text..." />
+                  <label class="control-label" for="range-text-size" style="margin-top:4px;">
+                    <span>Font Size</span>
+                    <strong id="val-text-size">16 px</strong>
+                  </label>
+                  <input id="range-text-size" type="range" min="12" max="34" step="1" value="16" />
                 </div>
 
                 <div id="ctrl-block-size" class="control-row hidden">
@@ -371,6 +463,16 @@
                     <strong id="val-export-quality">92%</strong>
                   </label>
                   <input id="range-export-quality" type="range" min="50" max="100" step="2" value="92" />
+
+                  <label class="control-label" for="select-target-size" style="margin-top:4px;">
+                    <span>Target Max Size (Auto-Fit)</span>
+                  </label>
+                  <select id="select-target-size" class="select-input">
+                    <option value="0">No File Size Limit</option>
+                    <option value="204800">Under 200 KB</option>
+                    <option value="512000">Under 500 KB</option>
+                    <option value="1048576">Under 1 MB</option>
+                  </select>
                 </div>
               </div>
 
@@ -414,9 +516,17 @@
                     <span data-icon="copy"></span>
                     <span>Copy Clean PNG to Clipboard</span>
                   </button>
+                  <button id="btn-export-base64" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="copy"></span>
+                    <span>Copy Base64 Data URI</span>
+                  </button>
                   <button id="btn-export-verify" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
                     <span data-icon="check"></span>
                     <span>Run Pre-Export Byte Audit</span>
+                  </button>
+                  <button id="btn-export-cert" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="certificate"></span>
+                    <span>Download Audit Certificate (.json)</span>
                   </button>
                 </div>
                 <div id="export-verify-box" class="security-note safe hidden"></div>
@@ -477,16 +587,42 @@
             </div>
           </div>
 
-          <div class="panel-card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;">
-            <div class="toggle-row" style="gap:12px;">
-              <span>Preserve ICC Color Profiles (Recommended for photography)</span>
-              <label class="switch">
-                <input id="toggle-batch-icc" type="checkbox" checked />
-                <span class="slider"></span>
-              </label>
+          <div class="panel-card" style="gap:12px;">
+            <div style="display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;justify-content:space-between;">
+              <div class="toggle-row" style="gap:10px;">
+                <span>Preserve ICC Color Profiles</span>
+                <label class="switch">
+                  <input id="toggle-batch-icc" type="checkbox" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="toggle-row" style="gap:10px;">
+                <span>Anonymize Filenames (clean-001)</span>
+                <label class="switch">
+                  <input id="toggle-batch-anon" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="toggle-row" style="gap:10px;">
+                <span>Include _audit.json in ZIP</span>
+                <label class="switch">
+                  <input id="toggle-batch-audit" type="checkbox" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="toggle-row" style="gap:10px;">
+                <span>Apply Watermark</span>
+                <label class="switch">
+                  <input id="toggle-batch-watermark" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div id="batch-watermark-row" class="hidden" style="display:flex;gap:10px;align-items:center;">
+              <input id="input-batch-watermark" class="text-input" type="text" value="CONFIDENTIAL — DO NOT DISTRIBUTE" placeholder="Batch watermark text..." />
             </div>
             <span style="font-size:11.5px;color:var(--text-muted);">
-              Note: Photos with rotated EXIF orientation (>1) are automatically normalized cleanly on scrub.
+              Note: Photos with rotated EXIF orientation (>1) or batch watermark are cleanly normalized via canvas with 0 metadata tags.
             </span>
           </div>
 
@@ -510,20 +646,33 @@
       </div>
       <div class="shortcut-list">
         <div class="shortcut-row"><span>Select / Move</span><kbd>V</kbd></div>
+        <div class="shortcut-row"><span>Magic Line Snap</span><kbd>L</kbd></div>
         <div class="shortcut-row"><span>Block Pixelate</span><kbd>P</kbd></div>
         <div class="shortcut-row"><span>Solid Blackout</span><kbd>B</kbd></div>
         <div class="shortcut-row"><span>Crypto Noise</span><kbd>N</kbd></div>
+        <div class="shortcut-row"><span>Freehand Brush</span><kbd>F</kbd></div>
         <div class="shortcut-row"><span>Gaussian Blur</span><kbd>G</kbd></div>
         <div class="shortcut-row"><span>Highlight Box</span><kbd>H</kbd></div>
         <div class="shortcut-row"><span>Callout Arrow</span><kbd>A</kbd></div>
+        <div class="shortcut-row"><span>Text Callout</span><kbd>T</kbd></div>
         <div class="shortcut-row"><span>Step Badge</span><kbd>S</kbd></div>
         <div class="shortcut-row"><span>Crop Image</span><kbd>C</kbd></div>
-        <div class="shortcut-row"><span>Fit View</span><kbd>0</kbd></div>
-        <div class="shortcut-row"><span>Undo</span><kbd>Ctrl+Z</kbd></div>
-        <div class="shortcut-row"><span>Redo</span><kbd>Ctrl+Y</kbd></div>
-        <div class="shortcut-row"><span>Delete Layer</span><kbd>Del</kbd></div>
-        <div class="shortcut-row"><span>Paste Image</span><kbd>Ctrl+V</kbd></div>
+        <div class="shortcut-row"><span>Duplicate Layer</span><kbd>Ctrl+D</kbd></div>
+        <div class="shortcut-row"><span>Nudge Layer</span><kbd>Arrows</kbd></div>
+        <div class="shortcut-row"><span>Undo / Redo</span><kbd>Ctrl+Z/Y</kbd></div>
+        <div class="shortcut-row"><span>Panic Wipe</span><kbd>Shift+Esc</kbd></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Raw XMP Modal -->
+  <div id="xmp-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="xmp-title">
+    <div class="modal-card" style="width:min(640px,100%);">
+      <div class="modal-head">
+        <h3 id="xmp-title">Raw Embedded XMP Packet</h3>
+        <button id="btn-close-xmp" class="icon-btn" type="button">✕</button>
+      </div>
+      <pre id="xmp-raw-pre" class="xmp-pre"></pre>
     </div>
   </div>
 
@@ -535,6 +684,7 @@
   <script defer src="src/core/crc32.js"></script>
   <script defer src="src/core/zip.js"></script>
   <script defer src="src/core/metadata.js"></script>
+  <script defer src="src/core/smartSnap.js"></script>
   <script defer src="src/core/redactor.js"></script>
   <script defer src="src/core/sampleGenerator.js"></script>
   <script defer src="src/ui/icons.js"></script>

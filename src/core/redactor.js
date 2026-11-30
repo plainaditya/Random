@@ -8,7 +8,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const REDACTION_TYPES = new Set(['solid', 'pixelate', 'noise', 'blur']);
+  const REDACTION_TYPES = new Set(['solid', 'pixelate', 'noise', 'blur', 'brush']);
 
   const STUDIO_BACKDROPS = {
     obsidian: {
@@ -74,6 +74,41 @@
     return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
   }
 
+  function getBrushBounds(layer) {
+    const pts = layer.points || [];
+    if (pts.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const r = layer.radius || 18;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return {
+      x: minX - r,
+      y: minY - r,
+      width: maxX - minX + r * 2,
+      height: maxY - minY + r * 2
+    };
+  }
+
+  function getTextCalloutBox(layer) {
+    const text = String(layer.text || 'Note');
+    const fontSize = Math.max(12, Math.min(40, layer.fontSize || 16));
+    const estWidth = Math.max(48, Math.round(text.length * fontSize * 0.62) + 22);
+    const estHeight = Math.round(fontSize * 1.75);
+    return {
+      x: Math.round(layer.x - estWidth / 2),
+      y: Math.round(layer.y - estHeight / 2),
+      width: estWidth,
+      height: estHeight
+    };
+  }
+
   function hitTestLayer(layers, px, py, tolerance = 8) {
     for (let i = layers.length - 1; i >= 0; i--) {
       const layer = layers[i];
@@ -86,6 +121,27 @@
       } else if (layer.type === 'step') {
         const radius = layer.radius || 18;
         if (Math.hypot(px - layer.x, py - layer.y) <= radius + 4) {
+          return layer;
+        }
+      } else if (layer.type === 'brush') {
+        const pts = layer.points || [];
+        const hitR = (layer.radius || 18) + tolerance;
+        if (pts.length === 1 && Math.hypot(px - pts[0].x, py - pts[0].y) <= hitR) {
+          return layer;
+        }
+        for (let j = 0; j < pts.length - 1; j++) {
+          if (distanceToSegment(px, py, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y) <= hitR) {
+            return layer;
+          }
+        }
+      } else if (layer.type === 'text') {
+        const box = getTextCalloutBox(layer);
+        if (
+          px >= box.x - tolerance &&
+          px <= box.x + box.width + tolerance &&
+          py >= box.y - tolerance &&
+          py <= box.y + box.height + tolerance
+        ) {
           return layer;
         }
       } else {
@@ -110,7 +166,7 @@
         { id: 'end', x: layer.x2, y: layer.y2, cursor: 'grab' }
       ];
     }
-    if (layer.type === 'step') {
+    if (layer.type === 'step' || layer.type === 'brush' || layer.type === 'text') {
       return [];
     }
     const { x, y, width, height } = layer;
@@ -170,6 +226,37 @@
     return updated;
   }
 
+  function nudgeLayer(layer, dx, dy, maxW, maxH) {
+    const copy = JSON.parse(JSON.stringify(layer));
+    if (copy.type === 'arrow') {
+      copy.x1 = Math.max(0, Math.min(maxW, copy.x1 + dx));
+      copy.y1 = Math.max(0, Math.min(maxH, copy.y1 + dy));
+      copy.x2 = Math.max(0, Math.min(maxW, copy.x2 + dx));
+      copy.y2 = Math.max(0, Math.min(maxH, copy.y2 + dy));
+    } else if (copy.type === 'step' || copy.type === 'text') {
+      copy.x = Math.max(0, Math.min(maxW, copy.x + dx));
+      copy.y = Math.max(0, Math.min(maxH, copy.y + dy));
+    } else if (copy.type === 'brush') {
+      copy.points = (copy.points || []).map((p) => ({
+        x: Math.max(0, Math.min(maxW, p.x + dx)),
+        y: Math.max(0, Math.min(maxH, p.y + dy))
+      }));
+    } else {
+      copy.x = Math.max(0, Math.min(maxW - copy.width, copy.x + dx));
+      copy.y = Math.max(0, Math.min(maxH - copy.height, copy.y + dy));
+    }
+    return copy;
+  }
+
+  function duplicateLayer(layer, newId, maxW, maxH) {
+    const dup = nudgeLayer(layer, 18, 18, maxW, maxH);
+    dup.id = newId;
+    if (dup.type === 'step' && typeof dup.step === 'number') {
+      dup.step += 1;
+    }
+    return dup;
+  }
+
   function remapLayersForCrop(layers, cropRect) {
     const cx = cropRect.x;
     const cy = cropRect.y;
@@ -189,11 +276,17 @@
         if (inBounds) {
           next.push({ ...layer, x1: nx1, y1: ny1, x2: nx2, y2: ny2 });
         }
-      } else if (layer.type === 'step') {
+      } else if (layer.type === 'step' || layer.type === 'text') {
         const nx = layer.x - cx;
         const ny = layer.y - cy;
         if (nx >= 0 && nx <= cw && ny >= 0 && ny <= ch) {
           next.push({ ...layer, x: nx, y: ny });
+        }
+      } else if (layer.type === 'brush') {
+        const shiftedPts = (layer.points || []).map((p) => ({ x: p.x - cx, y: p.y - cy }));
+        const hasVisible = shiftedPts.some((p) => p.x >= -layer.radius && p.x <= cw + layer.radius && p.y >= -layer.radius && p.y <= ch + layer.radius);
+        if (hasVisible) {
+          next.push({ ...layer, points: shiftedPts });
         }
       } else {
         const shifted = {
@@ -472,6 +565,136 @@
     ctx.restore();
   }
 
+  function drawBrushPath(ctx, points, radius) {
+    if (!points || points.length === 0) return;
+    ctx.beginPath();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = radius * 2;
+    if (points.length === 1) {
+      ctx.arc(points[0].x, points[0].y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i].x, points[i].y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function applyBrushRedaction(ctx, outCanvas, layer) {
+    const pts = layer.points || [];
+    if (pts.length === 0) return;
+    const radius = Math.max(4, Math.min(80, layer.radius || 18));
+    const mode = layer.mode || 'pixelate';
+
+    if (mode === 'solid') {
+      ctx.save();
+      ctx.fillStyle = layer.color || '#000000';
+      ctx.strokeStyle = layer.color || '#000000';
+      drawBrushPath(ctx, pts, radius);
+      ctx.restore();
+      return;
+    }
+
+    const bounds = clampRect(getBrushBounds(layer), outCanvas.width, outCanvas.height);
+    if (bounds.width < 2 || bounds.height < 2) return;
+
+    const patch = document.createElement('canvas');
+    patch.width = bounds.width;
+    patch.height = bounds.height;
+    const pctx = patch.getContext('2d', { willReadFrequently: true });
+    pctx.drawImage(outCanvas, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
+
+    if (mode === 'pixelate') {
+      applyPixelate(pctx, 0, 0, bounds.width, bounds.height, layer.blockSize || 14);
+    } else if (mode === 'noise') {
+      applyCryptoNoise(pctx, 0, 0, bounds.width, bounds.height, layer.cellSize || 4);
+    } else if (mode === 'blur') {
+      applyGaussianBlur(pctx, patch, 0, 0, bounds.width, bounds.height, layer.blurRadius || 16);
+    }
+
+    // Mask destroyed patch to brush stroke
+    const localPts = pts.map((p) => ({ x: p.x - bounds.x, y: p.y - bounds.y }));
+    pctx.save();
+    pctx.globalCompositeOperation = 'destination-in';
+    pctx.fillStyle = '#ffffff';
+    pctx.strokeStyle = '#ffffff';
+    drawBrushPath(pctx, localPts, radius);
+    pctx.restore();
+
+    ctx.drawImage(patch, bounds.x, bounds.y);
+  }
+
+  function drawTextCallout(ctx, layer) {
+    const text = String(layer.text || 'Note');
+    const fontSize = Math.max(12, Math.min(40, layer.fontSize || 16));
+    const bgColor = layer.color || '#6366f1';
+
+    ctx.save();
+    ctx.font = `700 ${fontSize}px Inter, system-ui, sans-serif`;
+    const metrics = ctx.measureText(text);
+    const padX = 12;
+    const boxW = Math.max(48, Math.ceil(metrics.width) + padX * 2);
+    const boxH = Math.round(fontSize * 1.75);
+    const bx = Math.round(layer.x - boxW / 2);
+    const by = Math.round(layer.y - boxH / 2);
+
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, by, boxW, boxH, 8);
+    else ctx.rect(bx, by, boxW, boxH);
+    ctx.fill();
+
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = bgColor === '#f8fafc' ? '#0f172a' : '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, layer.x, layer.y + 1);
+    ctx.restore();
+  }
+
+  function renderPixelDiffCanvas(sourceCanvas, sanitizedCanvas) {
+    const w = Math.min(sourceCanvas.width, sanitizedCanvas.width);
+    const h = Math.min(sourceCanvas.height, sanitizedCanvas.height);
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+
+    const sData = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const tData = sanitizedCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const diffImg = ctx.createImageData(w, h);
+    const d = diffImg.data;
+
+    let changedPixels = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const delta = Math.abs(sData[i] - tData[i]) + Math.abs(sData[i + 1] - tData[i + 1]) + Math.abs(sData[i + 2] - tData[i + 2]);
+      if (delta > 8) {
+        changedPixels += 1;
+        d[i] = 16;
+        d[i + 1] = 215;
+        d[i + 2] = 160;
+        d[i + 3] = 255;
+      } else {
+        d[i] = Math.round(sData[i] * 0.24);
+        d[i + 1] = Math.round(sData[i + 1] * 0.24);
+        d[i + 2] = Math.round(sData[i + 2] * 0.24);
+        d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(diffImg, 0, 0);
+    return { canvas: out, changedPixels, totalPixels: w * h };
+  }
+
   function applyWatermark(ctx, width, height, watermark) {
     if (!watermark || !watermark.enabled || !watermark.text || !watermark.text.trim()) return;
     const text = watermark.text.trim();
@@ -521,6 +744,10 @@
     // 1. Destructive redactions first
     for (const layer of layers) {
       if (layer.hidden || !REDACTION_TYPES.has(layer.type)) continue;
+      if (layer.type === 'brush') {
+        applyBrushRedaction(ctx, out, layer);
+        continue;
+      }
       const rect = clampRect(layer, w, h);
       if (rect.width < 1 || rect.height < 1) continue;
 
@@ -542,6 +769,7 @@
       if (layer.type === 'highlight') drawHighlight(ctx, layer);
       else if (layer.type === 'arrow') drawArrow(ctx, layer);
       else if (layer.type === 'step') drawStepBadge(ctx, layer);
+      else if (layer.type === 'text') drawTextCallout(ctx, layer);
     }
 
     // 3. Optional watermark
@@ -643,13 +871,18 @@
     STUDIO_BACKDROPS,
     normalizeRect,
     clampRect,
+    getBrushBounds,
+    getTextCalloutBox,
     hitTestLayer,
     getLayerHandles,
     hitTestHandle,
     applyHandleDrag,
+    nudgeLayer,
+    duplicateLayer,
     remapLayersForCrop,
     HistoryStack,
     renderSanitizedImage,
+    renderPixelDiffCanvas,
     renderStudioFrame
   };
 });

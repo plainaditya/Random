@@ -9,31 +9,32 @@ Every time screenshots or camera photos are shared online, they frequently expos
 ## Features
 
 ### 1. Redact & Annotate Studio
+- **Magic Line Snap (`L`):** Client-side contrast-band detector (`src/core/smartSnap.js`) locks onto individual text lines or API tokens on hover and redacts them in 1 click without OCR.
 - **Irreversible Pixel Redaction Tools:**
   - **Block Pixelate (`P`)** — True block-averaged mosaic that destroys original sub-pixel variance.
   - **Solid Blackout (`B`)** — Opaque color fill.
   - **Crypto Noise (`N`)** — Filled directly from Web Crypto `crypto.getRandomValues` RGB bytes.
+  - **Freehand Brush (`F`)** — Paint irregular areas (faces, QR codes, signatures) using Pixelate, Solid, Noise, or Blur.
   - **Gaussian Blur (`G`)** — Adjustable blur radius with an explicit security caution reminding users to prefer Solid/Pixelate/Noise for text.
-- **Annotations & Framing:**
-  - **Highlight Box (`H`)**, **Callout Arrow (`A`)**, and sequential **Step Badges (`S`)**
-  - **Interactive Crop (`C`)** that automatically remaps existing redactions and annotations
+- **Annotations, Framing & Diff Inspection:**
+  - **Highlight Box (`H`)**, **Callout Arrow (`A`)**, **Text Callout Pill (`T`)**, and sequential **Step Badges (`S`)**
+  - **Interactive Crop (`C`)** that automatically remaps existing redactions, brush strokes, and annotations
   - **Precision 2.5× Magnifier Loupe** while drawing
-  - **Before / After Comparison Curtain** slider
-  - **Presentation Studio Frame** wrapper (customizable backdrop, padding, corner radius, window bar)
-  - **Optional Watermark** (diagonal tiled or corner stamp)
-  - **Undo / Redo history (`Ctrl+Z` / `Ctrl+Y`)** and **Clipboard Paste (`Ctrl+V`)**
+  - **Compare Mode (`Curtain Split` + `Pixel Diff Heatmap`)** showing the exact percentage of altered pixels
+  - **Presentation Studio Frame** wrapper & **1-Click Presets** (`Bug Report`, `Strict Secret`, `Confidential`)
+  - **Layer Power Tools:** Bring forward / send backward, duplicate (`Ctrl+D`), arrow-key nudging (`Arrows` / `Shift+Arrows`), Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), clipboard paste (`Ctrl+V`), and **Panic Wipe (`Shift+Esc`)** to shred all image buffers from memory.
 
-### 2. Binary Metadata Forensics & Lossless Scrubber
+### 2. Binary Metadata Forensics & Cryptographic Audit
 - Parses raw binary structures directly in JavaScript (`src/core/metadata.js`):
-  - **JPEG:** `APP1` EXIF (`II` little-endian & `MM` big-endian TIFF IFD0, `ExifIFD`, `GPSInfoIFD` with DMS-to-decimal coordinate decoding, `IFD1` thumbnail detection), `APP1` XMP XML packets, `APP13` IPTC/Photoshop, and `COM` comments.
+  - **JPEG:** `APP1` EXIF (`II` little-endian & `MM` big-endian TIFF IFD0, `ExifIFD`, `GPSInfoIFD` with DMS-to-decimal coordinate decoding, `IFD1` thumbnail detection), `APP1` XMP XML packets (with Raw XMP Viewer), `APP13` IPTC/Photoshop, and `COM` comments.
   - **PNG:** `tEXt`, `iTXt`, `zTXt`, `eXIf`, and `tIME` chunks.
   - **WebP:** `RIFF` `EXIF` and `XMP ` chunks plus `VP8X` feature flag cleanup.
-- **Self-Verified Exports:** Re-parses exported bytes before saving to verify `0` metadata tags remain.
+- **Visual Forensics:** Displays source **SHA-256** digest, proportional **Binary File Map** (Metadata vs Pixels vs Headers), and an **Offline GPS Coordinate Plotter** SVG when coordinates are present.
+- **Export & Target Size Limiter:** Self-verified exports (`0` remaining metadata tags), **Target Max File Size** auto-quality tuner (`200 KB` / `500 KB` / `1 MB`), **Copy Clean PNG**, **Copy Base64 Data URI**, and downloadable **Cryptographic Audit Certificate (`.json`)**.
 
 ### 3. Batch Scrub + Pure JS `.zip` Export
-- Queue multiple JPEG, PNG, or WebP files at once.
-- Strips metadata losslessly without pixel re-compression (while safely normalizing rotated EXIF orientations `> 1` via canvas).
-- Packages all scrubbed files into an uncompressed STORE `.zip` archive built in memory (`src/core/zip.js`).
+- Queue multiple JPEG, PNG, or WebP files at once and scrub metadata losslessly without pixel re-compression.
+- Supports **Anonymize Filenames (`clean-001.ext`)**, optional **Batch Watermark**, and including **`_nulltrace-audit.json`** inside the generated STORE `.zip` archive (`src/core/zip.js`).
 
 ### 4. Instant Client-Side Test Samples
 No image on hand? Launch either built-in synthetic test file generated purely in browser memory:
@@ -70,16 +71,18 @@ npm test
 ├── src/
 │   ├── core/
 │   │   ├── crc32.js            # IEEE 802.3 CRC-32 helper
-│   │   ├── metadata.js         # Binary JPEG/PNG/WebP parser & lossless scrubber
+│   │   ├── metadata.js         # Binary JPEG/PNG/WebP parser, byte-map, SHA-256 & scrubber
+│   │   ├── smartSnap.js        # Local contrast-band text/token bounding box detector
 │   │   ├── zip.js              # Pure JS STORE PKZIP archive writer
-│   │   ├── redactor.js         # Geometry, crop remapping, history, canvas renderer
+│   │   ├── redactor.js         # Geometry, brush/text layers, diff heatmap, history & renderer
 │   │   └── sampleGenerator.js  # In-memory synthetic EXIF+GPS JPEG & PNG generator
 │   └── ui/
 │       ├── icons.js            # Inline SVG icon registry
 │       ├── app.js              # Workbench controller & batch scrubber UI
 │       └── main.js             # App bootstrap
 └── tests/
-    ├── metadata.test.js        # JPEG/PNG/WebP binary forensics & scrubbing tests
-    ├── redactor.test.js        # Geometry, hit-testing, crop, and history tests
+    ├── metadata.test.js        # JPEG/PNG/WebP binary forensics, byte-map & SHA-256 tests
+    ├── redactor.test.js        # Geometry, brush/text, nudge, duplicate, crop & history tests
+    ├── smartSnap.test.js       # Dark/light contrast-band snapping & border barrier tests
     └── zip.test.js             # CRC-32 & PKZIP archive tests
 ```

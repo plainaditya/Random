@@ -8,16 +8,23 @@
     STUDIO_BACKDROPS,
     normalizeRect,
     clampRect,
+    getBrushBounds,
+    getTextCalloutBox,
     hitTestLayer,
     getLayerHandles,
     hitTestHandle,
     applyHandleDrag,
+    nudgeLayer,
+    duplicateLayer,
     remapLayersForCrop,
     HistoryStack,
     renderSanitizedImage,
+    renderPixelDiffCanvas,
     renderStudioFrame,
+    findSmartSnapRect,
     inspectImageMetadata,
     scrubImageMetadata,
+    sha256Hex,
     createZipArchive,
     createDemoScreenshotSample,
     createDemoGpsPhotoSample
@@ -28,8 +35,14 @@
   const TOOL_INFO = {
     select: {
       name: 'Select',
-      hint: 'Click any layer to select, drag to move, or drag handles to resize',
-      note: 'Select a redaction or annotation layer on the canvas to adjust or press Del to remove.',
+      hint: 'Click any layer to select, drag to move, arrows to nudge, Ctrl+D to duplicate',
+      note: 'Select any layer to adjust, move, duplicate (Ctrl+D), or nudge with arrow keys.',
+      safe: true
+    },
+    snap: {
+      name: 'Magic Line Snap',
+      hint: 'Hover over any text line or API token and click once to auto-redact it cleanly',
+      note: 'Smart Contrast-Band Detector: Locks onto text lines & tokens locally in 1 click without OCR.',
       safe: true
     },
     pixelate: {
@@ -50,6 +63,12 @@
       note: 'Irreversible: Filled with Web Crypto random bytes — zero correlation with original pixels.',
       safe: true
     },
+    brush: {
+      name: 'Freehand Brush',
+      hint: 'Paint freely over faces, QR codes, signatures, or irregular secrets',
+      note: 'Smooth freehand mask supporting Pixelate, Solid Blackout, Crypto Noise, or Blur.',
+      safe: true
+    },
     blur: {
       name: 'Gaussian Blur',
       hint: 'Drag to blur sensitive areas (prefer Pixelate/Blackout for text)',
@@ -66,6 +85,12 @@
       name: 'Callout Arrow',
       hint: 'Drag from origin to target to draw a directional arrow',
       note: 'Directional vector arrow with contrast halo for light or dark backgrounds.',
+      safe: true
+    },
+    text: {
+      name: 'Text Callout',
+      hint: 'Click anywhere to stamp a clean callout label pill',
+      note: 'Stamp customizable pill labels (e.g. "API KEY REDACTED") over screenshots.',
       safe: true
     },
     step: {
@@ -108,21 +133,31 @@
       zoom: 1,
       autoFit: true,
       compareMode: false,
+      compareStyle: 'curtain',
       compareRatio: 0.5,
 
       // Loaded single image state
       fileName: '',
       rawBytes: null,
       rawFormat: 'unknown',
+      sourceSha256: '',
       metadataReport: null,
       losslessScrubResult: null,
       history: null,
       selectedLayerId: null,
       cropDraft: null,
+      snapPreview: null,
+      cachedSourceRef: null,
+      cachedSourceImageData: null,
       nextId: 1,
 
       // Tool settings
       toolSettings: {
+        snapMode: 'pixelate',
+        brushMode: 'pixelate',
+        brushRadius: 18,
+        textLabel: 'API KEY REDACTED',
+        textSize: 16,
         blockSize: 14,
         blurRadius: 16,
         strokeWidth: 4,
@@ -144,6 +179,7 @@
       exportSettings: {
         mime: 'image/png',
         quality: 0.92,
+        maxBytes: 0,
         watermark: {
           enabled: false,
           text: 'CONFIDENTIAL — DO NOT DISTRIBUTE',
@@ -161,6 +197,10 @@
 
       // Batch queue
       batchPreserveIcc: true,
+      batchAnonymize: false,
+      batchIncludeAudit: true,
+      batchWatermarkEnabled: false,
+      batchWatermarkText: 'CONFIDENTIAL — DO NOT DISTRIBUTE',
       batchItems: [],
       batchNextId: 1
     };
@@ -227,7 +267,9 @@
       $('btn-header-export').disabled = !hasImg;
       $('btn-export-download').disabled = !hasImg;
       $('btn-export-copy').disabled = !hasImg;
+      $('btn-export-base64').disabled = !hasImg;
       $('btn-export-verify').disabled = !hasImg;
+      $('btn-export-cert').disabled = !hasImg;
       $('btn-compare').disabled = !hasImg;
       $('btn-undo').disabled = !(state.history && state.history.canUndo());
       $('btn-redo').disabled = !(state.history && state.history.canRedo());
@@ -304,6 +346,18 @@
           ctx.beginPath();
           ctx.arc(selected.x, selected.y, (selected.radius || 18) + 5, 0, Math.PI * 2);
           ctx.stroke();
+        } else if (selected.type === 'brush') {
+          const b = getBrushBounds(selected);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.strokeRect(b.x, b.y, b.width, b.height);
+        } else if (selected.type === 'text') {
+          const b = getTextCalloutBox(selected);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.strokeRect(b.x - 3, b.y - 3, b.width + 6, b.height + 6);
         } else {
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 1.5;
@@ -324,6 +378,34 @@
         ctx.restore();
       }
 
+      // Smart Snap hover reticle
+      if (state.activeTool === 'snap' && state.snapPreview && !state.drag) {
+        const sp = state.snapPreview;
+        ctx.save();
+        ctx.translate(frameOff.x, frameOff.y);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 3]);
+        ctx.fillRect(sp.x, sp.y, sp.width, sp.height);
+        ctx.strokeRect(sp.x, sp.y, sp.width, sp.height);
+
+        const label = `Click to Redact (${sp.width}×${sp.height})`;
+        ctx.font = '600 11px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(label).width + 12;
+        const ly = sp.y > 24 ? sp.y - 22 : sp.y + sp.height + 4;
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(sp.x, ly, tw, 18);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sp.x, ly, tw, 18);
+        ctx.fillStyle = '#38bdf8';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, sp.x + 6, ly + 9);
+        ctx.restore();
+      }
+
       // Live draw preview
       if (state.drag && state.drag.mode === 'create' && state.drag.preview) {
         ctx.save();
@@ -336,6 +418,17 @@
           ctx.beginPath();
           ctx.moveTo(p.x1, p.y1);
           ctx.lineTo(p.x2, p.y2);
+          ctx.stroke();
+        } else if (state.activeTool === 'brush' && Array.isArray(p.points)) {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+          ctx.lineWidth = (state.toolSettings.brushRadius || 18) * 2;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          p.points.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          });
           ctx.stroke();
         } else if (state.activeTool !== 'crop') {
           ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
@@ -397,6 +490,7 @@
       $('empty-vault').classList.toggle('hidden', hasImg);
       $('canvas-frame-wrap').classList.toggle('hidden', !hasImg);
       $('crop-bar').classList.toggle('hidden', !hasImg || state.activeTool !== 'crop');
+      $('compare-mode-bar').classList.toggle('hidden', !hasImg || !state.compareMode);
 
       if (!hasImg) {
         updateHeaderAndStatus();
@@ -408,7 +502,19 @@
         snap.layers,
         state.exportSettings.watermark
       );
-      const finalCanvas = renderStudioFrame(sanitized, state.frame);
+
+      let viewCanvas = sanitized;
+      if (state.compareMode && state.compareStyle === 'diff') {
+        const diff = renderPixelDiffCanvas(snap.sourceCanvas, sanitized);
+        viewCanvas = diff.canvas;
+        const pct = ((diff.changedPixels / Math.max(1, diff.totalPixels)) * 100).toFixed(1);
+        $('compare-diff-stat').textContent = `${pct}% pixels altered`;
+        $('compare-diff-stat').classList.remove('hidden');
+      } else {
+        $('compare-diff-stat').classList.add('hidden');
+      }
+
+      const finalCanvas = renderStudioFrame(viewCanvas, state.frame);
 
       state.lastSanitizedCanvas = sanitized;
       state.lastFinalCanvas = finalCanvas;
@@ -418,13 +524,19 @@
       displayCtx.clearRect(0, 0, finalCanvas.width, finalCanvas.height);
       displayCtx.drawImage(finalCanvas, 0, 0);
 
-      drawOverlayGuides(displayCtx, snap, getFrameOffsets());
+      if (!state.compareMode) {
+        drawOverlayGuides(displayCtx, snap, getFrameOffsets());
+      }
 
       // Compare curtain render
+      const showCurtain = state.compareMode && state.compareStyle === 'curtain';
       const compareLayer = $('compare-layer');
-      compareLayer.classList.toggle('hidden', !state.compareMode);
+      compareLayer.classList.toggle('hidden', !showCurtain);
       $('btn-compare').classList.toggle('active', state.compareMode);
-      if (state.compareMode) {
+      $('btn-compare-curtain').classList.toggle('active', state.compareStyle === 'curtain');
+      $('btn-compare-diff').classList.toggle('active', state.compareStyle === 'diff');
+
+      if (showCurtain) {
         const origFramed = renderStudioFrame(snap.sourceCanvas, state.frame);
         compareOriginalCanvas.width = origFramed.width;
         compareOriginalCanvas.height = origFramed.height;
@@ -483,6 +595,56 @@
       $('loupe-box').classList.add('hidden');
     }
 
+    function renderOfflineGpsSvg(coords) {
+      const svg = $('gps-world-svg');
+      svg.innerHTML = '';
+      if (!coords) return;
+
+      const x = ((coords.lon + 180) / 360) * 360;
+      const y = ((90 - coords.lat) / 180) * 180;
+      const ns = 'http://www.w3.org/2000/svg';
+
+      function addEl(tag, attrs) {
+        const node = document.createElementNS(ns, tag);
+        Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+        svg.appendChild(node);
+        return node;
+      }
+
+      // Graticule grid lines (30° intervals)
+      for (let gx = 30; gx < 360; gx += 30) {
+        addEl('line', {
+          x1: gx, y1: 0, x2: gx, y2: 180,
+          stroke: gx === 180 ? 'rgba(56,189,248,0.28)' : 'rgba(255,255,255,0.06)',
+          'stroke-width': gx === 180 ? 1 : 0.7
+        });
+      }
+      for (let gy = 30; gy < 180; gy += 30) {
+        addEl('line', {
+          x1: 0, y1: gy, x2: 360, y2: gy,
+          stroke: gy === 90 ? 'rgba(56,189,248,0.28)' : 'rgba(255,255,255,0.06)',
+          'stroke-width': gy === 90 ? 1 : 0.7
+        });
+      }
+
+      // Crosshairs + radar rings around decoded GPS pin
+      addEl('line', { x1: x, y1: 0, x2: x, y2: 180, stroke: 'rgba(239,68,68,0.45)', 'stroke-dasharray': '3 3', 'stroke-width': 1 });
+      addEl('line', { x1: 0, y1: y, x2: 360, y2: y, stroke: 'rgba(239,68,68,0.45)', 'stroke-dasharray': '3 3', 'stroke-width': 1 });
+      addEl('circle', { cx: x, cy: y, r: 22, fill: 'rgba(239,68,68,0.1)', stroke: 'rgba(239,68,68,0.45)', 'stroke-width': 1 });
+      addEl('circle', { cx: x, cy: y, r: 11, fill: 'rgba(239,68,68,0.18)', stroke: 'rgba(239,68,68,0.65)', 'stroke-width': 1 });
+      addEl('circle', { cx: x, cy: y, r: 4, fill: '#ef4444', stroke: '#ffffff', 'stroke-width': 1.5 });
+
+      const label = addEl('text', {
+        x: x > 220 ? x - 12 : x + 12,
+        y: y < 22 ? y + 14 : y - 8,
+        fill: '#fca5a5',
+        'font-size': 9.5,
+        'font-family': 'JetBrains Mono, Consolas, monospace',
+        'text-anchor': x > 220 ? 'end' : 'start'
+      });
+      label.textContent = `${coords.lat.toFixed(2)}°, ${coords.lon.toFixed(2)}°`;
+    }
+
     function renderForensicsPanel() {
       const rep = state.metadataReport;
       const fmtBadge = $('forensics-format-badge');
@@ -490,6 +652,10 @@
       const list = $('forensics-tags-list');
       const actions = $('forensics-actions');
       const proofNote = $('lossless-proof-note');
+      const hashRow = $('forensics-hash-row');
+      const mapWrap = $('forensics-byte-map-wrap');
+      const gpsCard = $('forensics-gps-card');
+      const xmpBtn = $('btn-view-xmp');
 
       list.innerHTML = '';
       if (!rep) {
@@ -498,6 +664,10 @@
         banner.innerHTML = '<div class="risk-banner-head"><span>No Image Loaded</span></div><div class="risk-banner-sub">Load or paste an image to inspect binary EXIF, XMP, and PNG text chunks.</div>';
         actions.classList.add('hidden');
         proofNote.classList.add('hidden');
+        hashRow.classList.add('hidden');
+        mapWrap.classList.add('hidden');
+        gpsCard.classList.add('hidden');
+        xmpBtn.classList.add('hidden');
         return;
       }
 
@@ -523,6 +693,65 @@
       banner.innerHTML = '';
       banner.appendChild(head);
       banner.appendChild(sub);
+
+      if (state.sourceSha256) {
+        hashRow.classList.remove('hidden');
+        $('forensics-sha256').textContent = state.sourceSha256;
+        $('forensics-sha256').title = state.sourceSha256;
+      } else {
+        hashRow.classList.add('hidden');
+      }
+
+      // Binary File Segment Map
+      if (rep.byteMap && rep.byteMap.length > 0) {
+        mapWrap.classList.remove('hidden');
+        const mapEl = $('forensics-byte-map');
+        const legEl = $('forensics-byte-legend');
+        mapEl.innerHTML = '';
+        legEl.innerHTML = '';
+
+        let privacySum = 0;
+        let imageSum = 0;
+        let safeSum = 0;
+        for (const seg of rep.byteMap) {
+          const d = document.createElement('div');
+          d.className = `byte-seg ${seg.kind}`;
+          d.style.flexGrow = String(Math.max(1, Math.round(Math.sqrt(seg.bytes))));
+          d.title = `${seg.label}: ${formatBytes(seg.bytes)} (offset ${seg.start}..${seg.end})`;
+          mapEl.appendChild(d);
+          if (seg.kind === 'privacy') privacySum += seg.bytes;
+          else if (seg.kind === 'image') imageSum += seg.bytes;
+          else safeSum += seg.bytes;
+        }
+        const legendParts = [
+          { cls: 'privacy', text: `Metadata ${formatBytes(privacySum)}`, color: '#ef4444' },
+          { cls: 'image', text: `Pixels ${formatBytes(imageSum)}`, color: '#38bdf8' },
+          { cls: 'safe', text: `Headers ${formatBytes(safeSum)}`, color: '#475569' }
+        ];
+        legendParts.forEach((p) => {
+          const sp = document.createElement('span');
+          const dot = document.createElement('span');
+          dot.className = 'legend-dot';
+          dot.style.background = p.color;
+          sp.appendChild(dot);
+          sp.appendChild(document.createTextNode(p.text));
+          legEl.appendChild(sp);
+        });
+      } else {
+        mapWrap.classList.add('hidden');
+      }
+
+      // Raw XMP viewer toggle
+      xmpBtn.classList.toggle('hidden', !rep.rawXmp);
+
+      // Offline GPS Coordinate Plotter
+      if (rep.gpsCoordinates) {
+        gpsCard.classList.remove('hidden');
+        $('gps-coords-short').textContent = `${rep.gpsCoordinates.lat.toFixed(4)}, ${rep.gpsCoordinates.lon.toFixed(4)}`;
+        renderOfflineGpsSvg(rep.gpsCoordinates);
+      } else {
+        gpsCard.classList.add('hidden');
+      }
 
       if (state.losslessScrubResult) {
         proofNote.classList.remove('hidden');
@@ -564,17 +793,21 @@
         pixelate: 'Block Pixelate',
         solid: 'Solid Blackout',
         noise: 'Crypto Noise',
+        brush: `Brush (${layer.mode || 'pixelate'})`,
         blur: 'Gaussian Blur',
         highlight: 'Highlight Box',
         arrow: 'Callout Arrow',
+        text: `Text: "${String(layer.text || 'Note').slice(0, 16)}"`,
         step: `Step #${layer.step || 1}`
       };
       const title = names[layer.type] || layer.type;
       let detail = '';
       if (layer.type === 'arrow') {
         detail = `(${Math.round(layer.x1)},${Math.round(layer.y1)}) → (${Math.round(layer.x2)},${Math.round(layer.y2)})`;
-      } else if (layer.type === 'step') {
+      } else if (layer.type === 'step' || layer.type === 'text') {
         detail = `at (${Math.round(layer.x)}, ${Math.round(layer.y)})`;
+      } else if (layer.type === 'brush') {
+        detail = `${(layer.points || []).length} pts · r=${layer.radius || 18}px`;
       } else {
         detail = `${Math.round(layer.width)}×${Math.round(layer.height)} px`;
       }
@@ -592,7 +825,7 @@
         const empty = document.createElement('div');
         empty.style.color = 'var(--text-muted)';
         empty.style.fontSize = '12px';
-        empty.textContent = 'No layers yet. Pick Pixelate, Blackout, or Noise to redact areas.';
+        empty.textContent = 'No layers yet. Try Magic Line Snap (L), Pixelate (P), or Brush (F).';
         container.appendChild(empty);
         return;
       }
@@ -622,6 +855,53 @@
 
         const acts = document.createElement('div');
         acts.className = 'layer-actions';
+
+        if (i < layers.length - 1) {
+          const upBtn = document.createElement('button');
+          upBtn.className = 'mini-btn';
+          upBtn.type = 'button';
+          upBtn.title = 'Bring forward';
+          upBtn.appendChild(makeSvgEl('arrowUp'));
+          upBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            mutateLayers((next) => {
+              const idx = next.findIndex((l) => l.id === layer.id);
+              if (idx >= 0 && idx < next.length - 1) {
+                [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+              }
+            });
+          });
+          acts.appendChild(upBtn);
+        }
+
+        if (i > 0) {
+          const dnBtn = document.createElement('button');
+          dnBtn.className = 'mini-btn';
+          dnBtn.type = 'button';
+          dnBtn.title = 'Send backward';
+          dnBtn.appendChild(makeSvgEl('arrowDown'));
+          dnBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            mutateLayers((next) => {
+              const idx = next.findIndex((l) => l.id === layer.id);
+              if (idx > 0) {
+                [next[idx], next[idx - 1]] = [next[idx - 1], next[idx]];
+              }
+            });
+          });
+          acts.appendChild(dnBtn);
+        }
+
+        const dupBtn = document.createElement('button');
+        dupBtn.className = 'mini-btn';
+        dupBtn.type = 'button';
+        dupBtn.title = 'Duplicate layer (Ctrl+D)';
+        dupBtn.appendChild(makeSvgEl('duplicate'));
+        dupBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          duplicateLayerById(layer.id);
+        });
+        acts.appendChild(dupBtn);
 
         const visBtn = document.createElement('button');
         visBtn.className = 'mini-btn';
@@ -664,19 +944,55 @@
       const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
       const effectiveType = state.activeTool === 'select' && selected ? selected.type : state.activeTool;
 
-      $('ctrl-block-size').classList.toggle('hidden', effectiveType !== 'pixelate');
-      $('ctrl-blur-radius').classList.toggle('hidden', effectiveType !== 'blur');
-      $('ctrl-stroke-width').classList.toggle('hidden', effectiveType !== 'highlight' && effectiveType !== 'arrow');
-      $('ctrl-color-swatches').classList.toggle(
-        'hidden',
-        !['solid', 'highlight', 'arrow', 'step'].includes(effectiveType)
-      );
+      $('ctrl-snap-mode').classList.toggle('hidden', effectiveType !== 'snap');
+      $('ctrl-brush-mode').classList.toggle('hidden', effectiveType !== 'brush');
+      $('ctrl-brush-radius').classList.toggle('hidden', effectiveType !== 'brush');
+      $('ctrl-text-callout').classList.toggle('hidden', effectiveType !== 'text');
 
-      const blockVal = selected && selected.type === 'pixelate' ? selected.blockSize : state.toolSettings.blockSize;
+      const showBlock =
+        effectiveType === 'pixelate' ||
+        (effectiveType === 'snap' && state.toolSettings.snapMode === 'pixelate') ||
+        (effectiveType === 'brush' && (selected ? selected.mode : state.toolSettings.brushMode) === 'pixelate');
+      const showBlur =
+        effectiveType === 'blur' ||
+        (effectiveType === 'brush' && (selected ? selected.mode : state.toolSettings.brushMode) === 'blur');
+      const showColor =
+        ['solid', 'highlight', 'arrow', 'step', 'text'].includes(effectiveType) ||
+        (effectiveType === 'snap' && state.toolSettings.snapMode === 'solid') ||
+        (effectiveType === 'brush' && (selected ? selected.mode : state.toolSettings.brushMode) === 'solid');
+
+      $('ctrl-block-size').classList.toggle('hidden', !showBlock);
+      $('ctrl-blur-radius').classList.toggle('hidden', !showBlur);
+      $('ctrl-stroke-width').classList.toggle('hidden', effectiveType !== 'highlight' && effectiveType !== 'arrow');
+      $('ctrl-color-swatches').classList.toggle('hidden', !showColor);
+
+      document.querySelectorAll('#snap-mode-segmented .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.snapMode === state.toolSettings.snapMode);
+      });
+      const brushModeVal = selected && selected.type === 'brush' ? selected.mode : state.toolSettings.brushMode;
+      document.querySelectorAll('#brush-mode-segmented .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.brushMode === brushModeVal);
+      });
+      const brushRadiusVal = selected && selected.type === 'brush' ? selected.radius : state.toolSettings.brushRadius;
+      $('range-brush-radius').value = brushRadiusVal;
+      $('val-brush-radius').textContent = `${brushRadiusVal} px`;
+
+      if (effectiveType === 'text') {
+        $('input-text-callout').value = selected && selected.type === 'text' ? selected.text : state.toolSettings.textLabel;
+        const textSz = selected && selected.type === 'text' ? selected.fontSize : state.toolSettings.textSize;
+        $('range-text-size').value = textSz;
+        $('val-text-size').textContent = `${textSz} px`;
+      }
+
+      const blockVal = selected && (selected.type === 'pixelate' || selected.type === 'brush') && selected.blockSize
+        ? selected.blockSize
+        : state.toolSettings.blockSize;
       $('range-block-size').value = blockVal;
       $('val-block-size').textContent = `${blockVal} px`;
 
-      const blurVal = selected && selected.type === 'blur' ? selected.blurRadius : state.toolSettings.blurRadius;
+      const blurVal = selected && (selected.type === 'blur' || selected.type === 'brush') && selected.blurRadius
+        ? selected.blurRadius
+        : state.toolSettings.blurRadius;
       $('range-blur-radius').value = blurVal;
       $('val-blur-radius').textContent = `${blurVal} px`;
 
@@ -688,7 +1004,7 @@
 
       const activeColor = selected && selected.color
         ? selected.color
-        : effectiveType === 'solid'
+        : effectiveType === 'solid' || (effectiveType === 'snap' && state.toolSettings.snapMode === 'solid')
         ? state.toolSettings.solidColor
         : state.toolSettings.calloutColor;
 
@@ -701,7 +1017,7 @@
         b.style.background = hex;
         b.title = hex;
         b.addEventListener('click', () => {
-          if (effectiveType === 'solid') state.toolSettings.solidColor = hex;
+          if (effectiveType === 'solid' || effectiveType === 'snap') state.toolSettings.solidColor = hex;
           else state.toolSettings.calloutColor = hex;
           if (selected) {
             mutateLayers((next) => {
@@ -766,9 +1082,55 @@
       }
     }
 
+    function duplicateLayerById(id) {
+      const snap = currentSnapshot();
+      if (!snap.sourceCanvas) return;
+      const target = snap.layers.find((l) => l.id === id);
+      if (!target) return;
+      const newId = state.nextId++;
+      const copy = duplicateLayer(target, newId, snap.sourceCanvas.width, snap.sourceCanvas.height);
+      mutateLayers((next) => next.push(copy));
+      state.selectedLayerId = newId;
+      renderLayersList();
+      renderToolControls();
+    }
+
+    function buildBoxLayer(type, box) {
+      const id = state.nextId++;
+      const layer = {
+        id,
+        type,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height
+      };
+      if (type === 'pixelate') layer.blockSize = state.toolSettings.blockSize;
+      if (type === 'blur') layer.blurRadius = state.toolSettings.blurRadius;
+      if (type === 'noise') layer.cellSize = 4;
+      if (type === 'solid') layer.color = state.toolSettings.solidColor;
+      if (type === 'highlight') {
+        layer.color = state.toolSettings.calloutColor === '#000000' ? '#38bdf8' : state.toolSettings.calloutColor;
+        layer.strokeWidth = state.toolSettings.strokeWidth;
+      }
+      return layer;
+    }
+
+    function getSourceImageData(sourceCanvas) {
+      if (state.cachedSourceRef !== sourceCanvas || !state.cachedSourceImageData) {
+        state.cachedSourceRef = sourceCanvas;
+        state.cachedSourceImageData = sourceCanvas
+          .getContext('2d', { willReadFrequently: true })
+          .getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+      }
+      return state.cachedSourceImageData;
+    }
+
     function setActiveTool(tool) {
       state.activeTool = tool;
+      state.snapPreview = null;
       if (tool !== 'crop') state.cropDraft = null;
+      if (tool === 'crop' && state.compareMode) state.compareMode = false;
       document.querySelectorAll('.tool-btn[data-tool]').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tool === tool);
       });
@@ -827,16 +1189,20 @@
 
     async function loadSingleImageBytes(name, mime, bytes) {
       try {
-        const canvas = await decodeBytesToCanvas(bytes, mime);
+        const [canvas, hash] = await Promise.all([decodeBytesToCanvas(bytes, mime), sha256Hex(bytes)]);
         const report = inspectImageMetadata(bytes);
 
         state.fileName = name;
         state.rawBytes = bytes;
         state.rawFormat = report.format;
+        state.sourceSha256 = hash;
         state.metadataReport = report;
         state.losslessScrubResult = null;
         state.selectedLayerId = null;
         state.cropDraft = null;
+        state.snapPreview = null;
+        state.cachedSourceRef = null;
+        state.cachedSourceImageData = null;
         state.compareMode = false;
         state.history = new HistoryStack({ sourceCanvas: canvas, layers: [] });
         $('export-verify-box').classList.add('hidden');
@@ -856,6 +1222,49 @@
       } catch (err) {
         showToast(err.message || 'Unsupported image format', 'error');
       }
+    }
+
+    function panicWipe() {
+      if (state.rawBytes && typeof state.rawBytes.fill === 'function') {
+        state.rawBytes.fill(0);
+      }
+      state.batchItems.forEach((item) => {
+        if (item.rawBytes && typeof item.rawBytes.fill === 'function') item.rawBytes.fill(0);
+        if (item.scrubResult && item.scrubResult.bytes && typeof item.scrubResult.bytes.fill === 'function') {
+          item.scrubResult.bytes.fill(0);
+        }
+        if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+      });
+
+      state.fileName = '';
+      state.rawBytes = null;
+      state.rawFormat = 'unknown';
+      state.sourceSha256 = '';
+      state.metadataReport = null;
+      state.losslessScrubResult = null;
+      state.history = null;
+      state.selectedLayerId = null;
+      state.cropDraft = null;
+      state.snapPreview = null;
+      state.cachedSourceRef = null;
+      state.cachedSourceImageData = null;
+      state.lastSanitizedCanvas = null;
+      state.lastFinalCanvas = null;
+      state.compareMode = false;
+      state.batchItems = [];
+
+      displayCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
+      compareOriginalCtx.clearRect(0, 0, compareOriginalCanvas.width, compareOriginalCanvas.height);
+      loupeCtx.clearRect(0, 0, loupeCanvas.width, loupeCanvas.height);
+      $('export-verify-box').classList.add('hidden');
+      $('xmp-modal').classList.add('hidden');
+
+      setMode('editor');
+      renderForensicsPanel();
+      renderLayersList();
+      renderBatchView();
+      renderDisplay();
+      showToast('Memory shredded: all image buffers & history cleared', 'success');
     }
 
     async function loadFilesFromInput(files, forceBatch = false) {
@@ -879,6 +1288,38 @@
 
     // --- Export & Verification ---
 
+    async function encodeCanvasWithTarget(finalCanvas, mime, initialQuality, maxBytes) {
+      async function encodeAt(q) {
+        const blob = await new Promise((resolve, reject) => {
+          finalCanvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error('Failed to encode clean image.'))),
+            mime,
+            q
+          );
+        });
+        return { blob, bytes: new Uint8Array(await blob.arrayBuffer()), quality: q };
+      }
+
+      let best = await encodeAt(initialQuality);
+      if (maxBytes > 0 && mime !== 'image/png' && best.bytes.length > maxBytes) {
+        let low = 0.25;
+        let high = initialQuality;
+        let candidateBest = null;
+        for (let step = 0; step < 6; step++) {
+          const mid = Number(((low + high) / 2).toFixed(2));
+          const attempt = await encodeAt(mid);
+          if (attempt.bytes.length <= maxBytes) {
+            candidateBest = attempt;
+            low = mid;
+          } else {
+            high = mid;
+          }
+        }
+        best = candidateBest || (await encodeAt(0.25));
+      }
+      return best;
+    }
+
     async function renderCleanExportBlob() {
       const snap = currentSnapshot();
       if (!snap.sourceCanvas) throw new Error('No image loaded.');
@@ -887,18 +1328,24 @@
       const finalCanvas = renderStudioFrame(sanitized, state.frame);
 
       const mime = state.exportSettings.mime;
-      const quality = state.exportSettings.quality;
-      const blob = await new Promise((resolve, reject) => {
-        finalCanvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Failed to encode clean image.'))),
-          mime,
-          quality
-        );
-      });
+      const encoded = await encodeCanvasWithTarget(
+        finalCanvas,
+        mime,
+        state.exportSettings.quality,
+        state.exportSettings.maxBytes
+      );
 
-      const outBytes = new Uint8Array(await blob.arrayBuffer());
-      const verifyReport = inspectImageMetadata(outBytes);
-      return { blob, outBytes, verifyReport, width: finalCanvas.width, height: finalCanvas.height };
+      const verifyReport = inspectImageMetadata(encoded.bytes);
+      const afterSha256 = await sha256Hex(encoded.bytes);
+      return {
+        blob: encoded.blob,
+        outBytes: encoded.bytes,
+        usedQuality: encoded.quality,
+        afterSha256,
+        verifyReport,
+        width: finalCanvas.width,
+        height: finalCanvas.height
+      };
     }
 
     function downloadBytes(bytes, filename, mime) {
@@ -927,7 +1374,8 @@
         box.classList.remove('hidden');
         const tagCount = res.verifyReport.tags.length;
         box.className = `security-note ${tagCount === 0 ? 'safe' : 'warn'}`;
-        box.textContent = `Byte Audit: ${res.width}×${res.height} px · ${formatBytes(res.outBytes.length)} · Verified ${tagCount} metadata tags remaining.`;
+        const qInfo = state.exportSettings.mime === 'image/png' ? '' : ` · Q=${Math.round(res.usedQuality * 100)}%`;
+        box.textContent = `Byte Audit: ${res.width}×${res.height} px · ${formatBytes(res.outBytes.length)}${qInfo} · Verified ${tagCount} metadata tags remaining.`;
 
         if (triggerDownload) {
           const outName = cleanExportFilename(state.fileName, state.exportSettings.mime);
@@ -938,6 +1386,59 @@
         }
       } catch (err) {
         showToast(err.message || 'Export failed', 'error');
+      }
+    }
+
+    async function copyBase64DataUri() {
+      try {
+        const res = await renderCleanExportBlob();
+        const dataUri = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Failed to build Data URI'));
+          reader.readAsDataURL(res.blob);
+        });
+        await navigator.clipboard.writeText(String(dataUri));
+        showToast(`Copied Base64 Data URI (${formatBytes(String(dataUri).length)})`, 'success');
+      } catch (err) {
+        showToast(err.message || 'Clipboard write failed', 'warn');
+      }
+    }
+
+    async function downloadAuditCertificate() {
+      try {
+        const res = await renderCleanExportBlob();
+        const snap = currentSnapshot();
+        const rep = state.metadataReport;
+        const certificate = {
+          tool: 'NullTrace Client-Side Privacy Studio',
+          generatedAt: new Date().toISOString(),
+          fileName: state.fileName || 'clipboard-image',
+          source: {
+            format: rep ? rep.format : 'unknown',
+            bytes: state.rawBytes ? state.rawBytes.length : 0,
+            sha256: state.sourceSha256 || null,
+            metadataTagsDetected: rep ? rep.tags.length : 0,
+            gpsExposed: Boolean(rep && rep.gpsCoordinates),
+            removedTags: rep ? rep.tags : []
+          },
+          sanitizedOutput: {
+            mime: state.exportSettings.mime,
+            width: res.width,
+            height: res.height,
+            bytes: res.outBytes.length,
+            sha256: res.afterSha256 || null,
+            remainingMetadataTags: res.verifyReport.tags.length,
+            verifiedClean: res.verifyReport.tags.length === 0
+          },
+          appliedLayers: (snap.layers || []).map((l) => describeLayer(l))
+        };
+        const jsonBytes = new TextEncoder().encode(JSON.stringify(certificate, null, 2));
+        const base = (state.fileName || 'image').replace(/\.[^.]+$/, '');
+        downloadBytes(jsonBytes, `${base}-nulltrace-audit.json`, 'application/json');
+        showToast('Downloaded cryptographic audit certificate (.json)', 'success');
+      } catch (err) {
+        showToast(err.message || 'Failed to build audit certificate', 'error');
       }
     }
 
@@ -992,25 +1493,29 @@
     }
 
     async function scrubSingleBatchItem(item) {
-      // If rotated EXIF orientation (>1), bake orientation cleanly via canvas so photos stay upright
-      if (item.reportBefore.orientation > 1) {
+      // Re-encode via canvas if rotated EXIF orientation (>1) OR batch watermark is enabled
+      if (item.reportBefore.orientation > 1 || state.batchWatermarkEnabled) {
         const canvas = await decodeBytesToCanvas(item.rawBytes, item.mime);
+        const wm = state.batchWatermarkEnabled
+          ? { enabled: true, text: state.batchWatermarkText, mode: 'tiled', opacity: 0.24 }
+          : null;
+        const rendered = renderSanitizedImage(canvas, [], wm);
         const targetMime =
           item.reportBefore.format === 'png'
             ? 'image/png'
             : item.reportBefore.format === 'webp'
             ? 'image/webp'
             : 'image/jpeg';
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, targetMime, 0.94));
+        const blob = await new Promise((resolve) => rendered.toBlob(resolve, targetMime, 0.94));
         const outBytes = new Uint8Array(await blob.arrayBuffer());
         const reportAfter = inspectImageMetadata(outBytes);
         item.scrubResult = {
           bytes: outBytes,
           format: item.reportBefore.format,
-          strippedBytes: Math.max(0, item.rawBytes.length - outBytes.length),
+          strippedBytes: item.reportBefore.metadataByteCount || Math.max(0, item.rawBytes.length - outBytes.length),
           removedCount: Math.max(0, item.reportBefore.tags.length - reportAfter.tags.length),
           reportAfter,
-          reencodedForOrientation: true
+          reencodedForOrientation: item.reportBefore.orientation > 1
         };
       } else {
         item.scrubResult = scrubImageMetadata(item.rawBytes, {
@@ -1176,6 +1681,47 @@
         displayCanvas.setPointerCapture(e.pointerId);
         const pt = clientToImageCoords(e.clientX, e.clientY);
 
+        if (state.activeTool === 'snap') {
+          const imgData = getSourceImageData(snap.sourceCanvas);
+          const box = findSmartSnapRect(
+            imgData.data,
+            snap.sourceCanvas.width,
+            snap.sourceCanvas.height,
+            pt.x,
+            pt.y
+          );
+          if (!box) {
+            showToast('No text line or token detected at cursor. Try clicking directly over text.', 'warn');
+            return;
+          }
+          const layer = buildBoxLayer(state.toolSettings.snapMode, box);
+          mutateLayers((next) => next.push(layer));
+          state.selectedLayerId = layer.id;
+          state.snapPreview = null;
+          renderLayersList();
+          renderToolControls();
+          return;
+        }
+
+        if (state.activeTool === 'text') {
+          const id = state.nextId++;
+          mutateLayers((next) => {
+            next.push({
+              id,
+              type: 'text',
+              x: Math.round(pt.x),
+              y: Math.round(pt.y),
+              text: state.toolSettings.textLabel || 'API KEY REDACTED',
+              fontSize: state.toolSettings.textSize,
+              color: state.toolSettings.calloutColor === '#000000' ? '#6366f1' : state.toolSettings.calloutColor
+            });
+          });
+          state.selectedLayerId = id;
+          renderLayersList();
+          renderToolControls();
+          return;
+        }
+
         if (state.activeTool === 'step') {
           const existingSteps = snap.layers.filter((l) => l.type === 'step');
           const nextNum = existingSteps.reduce((m, l) => Math.max(m, l.step || 0), 0) + 1;
@@ -1230,13 +1776,23 @@
           return;
         }
 
-        // Create redaction, highlight, arrow, or crop box
+        // Create redaction, brush, highlight, arrow, or crop box
         state.drag = {
           mode: 'create',
           startPt: pt,
-          preview: null
+          preview:
+            state.activeTool === 'brush'
+              ? { points: [{ x: Math.round(pt.x), y: Math.round(pt.y) }] }
+              : null
         };
         updateLoupe(pt.x, pt.y);
+      });
+
+      displayCanvas.addEventListener('pointerleave', () => {
+        if (state.snapPreview) {
+          state.snapPreview = null;
+          renderDisplay();
+        }
       });
 
       displayCanvas.addEventListener('pointermove', (e) => {
@@ -1245,26 +1801,33 @@
         const pt = clientToImageCoords(e.clientX, e.clientY);
         $('status-cursor-coords').textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)} px`;
 
-        if (!state.drag) return;
+        if (!state.drag) {
+          if (state.activeTool === 'snap' && !state.compareMode) {
+            const imgData = getSourceImageData(snap.sourceCanvas);
+            state.snapPreview = findSmartSnapRect(
+              imgData.data,
+              snap.sourceCanvas.width,
+              snap.sourceCanvas.height,
+              pt.x,
+              pt.y
+            );
+            renderDisplay();
+          }
+          return;
+        }
 
         if (state.drag.mode === 'move') {
           const dx = pt.x - state.drag.startPt.x;
           const dy = pt.y - state.drag.startPt.y;
-          const orig = state.drag.origLayer;
-          const target = state.drag.workingLayers.find((l) => l.id === state.drag.layerId);
-          if (target) {
-            if (target.type === 'arrow') {
-              target.x1 = orig.x1 + dx;
-              target.y1 = orig.y1 + dy;
-              target.x2 = orig.x2 + dx;
-              target.y2 = orig.y2 + dy;
-            } else if (target.type === 'step') {
-              target.x = Math.max(0, Math.min(snap.sourceCanvas.width, orig.x + dx));
-              target.y = Math.max(0, Math.min(snap.sourceCanvas.height, orig.y + dy));
-            } else {
-              target.x = Math.max(0, Math.min(snap.sourceCanvas.width - target.width, orig.x + dx));
-              target.y = Math.max(0, Math.min(snap.sourceCanvas.height - target.height, orig.y + dy));
-            }
+          const idx = state.drag.workingLayers.findIndex((l) => l.id === state.drag.layerId);
+          if (idx >= 0) {
+            state.drag.workingLayers[idx] = nudgeLayer(
+              state.drag.origLayer,
+              dx,
+              dy,
+              snap.sourceCanvas.width,
+              snap.sourceCanvas.height
+            );
           }
           // Live preview without committing history until pointerup
           const sanitized = renderSanitizedImage(snap.sourceCanvas, state.drag.workingLayers, state.exportSettings.watermark);
@@ -1303,7 +1866,13 @@
 
         if (state.drag.mode === 'create') {
           updateLoupe(pt.x, pt.y);
-          if (state.activeTool === 'arrow') {
+          if (state.activeTool === 'brush') {
+            const pts = state.drag.preview.points;
+            const last = pts[pts.length - 1];
+            if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
+              pts.push({ x: Math.round(pt.x), y: Math.round(pt.y) });
+            }
+          } else if (state.activeTool === 'arrow') {
             state.drag.preview = {
               x1: Math.round(state.drag.startPt.x),
               y1: Math.round(state.drag.startPt.y),
@@ -1350,6 +1919,26 @@
             return;
           }
 
+          if (state.activeTool === 'brush' && Array.isArray(p.points)) {
+            const id = state.nextId++;
+            const layer = {
+              id,
+              type: 'brush',
+              mode: state.toolSettings.brushMode,
+              radius: state.toolSettings.brushRadius,
+              blockSize: state.toolSettings.blockSize,
+              blurRadius: state.toolSettings.blurRadius,
+              cellSize: 4,
+              color: state.toolSettings.solidColor,
+              points: p.points
+            };
+            mutateLayers((next) => next.push(layer));
+            state.selectedLayerId = id;
+            renderLayersList();
+            renderToolControls();
+            return;
+          }
+
           if (state.activeTool === 'arrow') {
             if (Math.hypot(p.x2 - p.x1, p.y2 - p.y1) >= 12) {
               const id = state.nextId++;
@@ -1374,25 +1963,9 @@
           }
 
           if (p.width >= 6 && p.height >= 6) {
-            const id = state.nextId++;
-            const layer = {
-              id,
-              type: state.activeTool,
-              x: p.x,
-              y: p.y,
-              width: p.width,
-              height: p.height
-            };
-            if (state.activeTool === 'pixelate') layer.blockSize = state.toolSettings.blockSize;
-            if (state.activeTool === 'blur') layer.blurRadius = state.toolSettings.blurRadius;
-            if (state.activeTool === 'noise') layer.cellSize = 4;
-            if (state.activeTool === 'solid') layer.color = state.toolSettings.solidColor;
-            if (state.activeTool === 'highlight') {
-              layer.color = state.toolSettings.calloutColor === '#000000' ? '#38bdf8' : state.toolSettings.calloutColor;
-              layer.strokeWidth = state.toolSettings.strokeWidth;
-            }
+            const layer = buildBoxLayer(state.activeTool, p);
             mutateLayers((next) => next.push(layer));
-            state.selectedLayerId = id;
+            state.selectedLayerId = layer.id;
             renderLayersList();
             renderToolControls();
           } else {
@@ -1520,15 +2093,35 @@
         }
       });
       $('btn-compare').addEventListener('click', () => {
+        if (state.activeTool === 'crop') setActiveTool('select');
         state.compareMode = !state.compareMode;
         renderDisplay();
       });
+      $('btn-compare-curtain').addEventListener('click', () => {
+        state.compareStyle = 'curtain';
+        renderDisplay();
+      });
+      $('btn-compare-diff').addEventListener('click', () => {
+        state.compareStyle = 'diff';
+        renderDisplay();
+      });
       $('btn-header-export').addEventListener('click', () => runExportAudit(true));
+      $('btn-panic-wipe').addEventListener('click', panicWipe);
 
       $('btn-shortcuts').addEventListener('click', () => $('shortcuts-modal').classList.remove('hidden'));
       $('btn-close-shortcuts').addEventListener('click', () => $('shortcuts-modal').classList.add('hidden'));
       $('shortcuts-modal').addEventListener('click', (e) => {
         if (e.target === $('shortcuts-modal')) $('shortcuts-modal').classList.add('hidden');
+      });
+
+      $('btn-view-xmp').addEventListener('click', () => {
+        if (!state.metadataReport || !state.metadataReport.rawXmp) return;
+        $('xmp-raw-pre').textContent = state.metadataReport.rawXmp;
+        $('xmp-modal').classList.remove('hidden');
+      });
+      $('btn-close-xmp').addEventListener('click', () => $('xmp-modal').classList.add('hidden'));
+      $('xmp-modal').addEventListener('click', (e) => {
+        if (e.target === $('xmp-modal')) $('xmp-modal').classList.add('hidden');
       });
 
       // Crop apply/cancel
@@ -1578,13 +2171,117 @@
         });
       });
 
+      // Quick Studio Presets
+      function syncExportFormatUi() {
+        document.querySelectorAll('#format-segmented .seg-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.format === state.exportSettings.mime);
+        });
+        $('ctrl-export-quality').classList.toggle('hidden', state.exportSettings.mime === 'image/png');
+      }
+
+      $('preset-bug-report').addEventListener('click', () => {
+        state.frame.enabled = true;
+        state.frame.backdrop = 'obsidian';
+        state.frame.windowBar = true;
+        state.exportSettings.watermark.enabled = false;
+        $('toggle-watermark').checked = false;
+        $('watermark-controls').classList.add('hidden');
+        state.exportSettings.mime = 'image/png';
+        syncExportFormatUi();
+        setActiveTool('snap');
+        renderFrameControls();
+        renderDisplay();
+        showToast('Applied Bug Report preset (Studio Frame + Magic Line Snap)', 'info');
+      });
+      $('preset-strict-secret').addEventListener('click', () => {
+        state.frame.enabled = false;
+        state.exportSettings.watermark.enabled = false;
+        $('toggle-watermark').checked = false;
+        $('watermark-controls').classList.add('hidden');
+        state.exportSettings.mime = 'image/png';
+        syncExportFormatUi();
+        setActiveTool('noise');
+        renderFrameControls();
+        renderDisplay();
+        showToast('Applied Strict Secret preset (Crypto Noise + Raw PNG)', 'info');
+      });
+      $('preset-social-clean').addEventListener('click', () => {
+        state.frame.enabled = false;
+        state.exportSettings.watermark.enabled = true;
+        $('toggle-watermark').checked = true;
+        $('watermark-controls').classList.remove('hidden');
+        renderFrameControls();
+        renderDisplay();
+        showToast('Applied Confidential Watermark preset', 'info');
+      });
+
+      // Snap, Brush & Text settings
+      document.querySelectorAll('#snap-mode-segmented .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.toolSettings.snapMode = btn.dataset.snapMode;
+          renderToolControls();
+        });
+      });
+
+      document.querySelectorAll('#brush-mode-segmented .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.toolSettings.brushMode = btn.dataset.brushMode;
+          const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
+          if (selected && selected.type === 'brush') {
+            mutateLayers((next) => {
+              const target = next.find((l) => l.id === selected.id);
+              if (target) target.mode = btn.dataset.brushMode;
+            });
+          } else {
+            renderToolControls();
+          }
+        });
+      });
+
+      $('range-brush-radius').addEventListener('input', (e) => {
+        const val = Number(e.target.value);
+        state.toolSettings.brushRadius = val;
+        $('val-brush-radius').textContent = `${val} px`;
+        const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
+        if (selected && selected.type === 'brush') {
+          mutateLayers((next) => {
+            const target = next.find((l) => l.id === selected.id);
+            if (target) target.radius = val;
+          });
+        }
+      });
+
+      $('input-text-callout').addEventListener('input', (e) => {
+        state.toolSettings.textLabel = e.target.value;
+        const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
+        if (selected && selected.type === 'text') {
+          mutateLayers((next) => {
+            const target = next.find((l) => l.id === selected.id);
+            if (target) target.text = e.target.value || 'Note';
+          });
+        }
+      });
+
+      $('range-text-size').addEventListener('input', (e) => {
+        const val = Number(e.target.value);
+        state.toolSettings.textSize = val;
+        $('val-text-size').textContent = `${val} px`;
+        const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
+        if (selected && selected.type === 'text') {
+          mutateLayers((next) => {
+            const target = next.find((l) => l.id === selected.id);
+            if (target) target.fontSize = val;
+          });
+        }
+      });
+
       // Tool settings sliders
       $('range-block-size').addEventListener('input', (e) => {
         const val = Number(e.target.value);
         state.toolSettings.blockSize = val;
         $('val-block-size').textContent = `${val} px`;
         const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
-        if (selected && selected.type === 'pixelate') {
+        if (selected && (selected.type === 'pixelate' || selected.type === 'brush')) {
           mutateLayers((next) => {
             const target = next.find((l) => l.id === selected.id);
             if (target) target.blockSize = val;
@@ -1597,7 +2294,7 @@
         state.toolSettings.blurRadius = val;
         $('val-blur-radius').textContent = `${val} px`;
         const selected = currentSnapshot().layers.find((l) => l.id === state.selectedLayerId);
-        if (selected && selected.type === 'blur') {
+        if (selected && (selected.type === 'blur' || selected.type === 'brush')) {
           mutateLayers((next) => {
             const target = next.find((l) => l.id === selected.id);
             if (target) target.blurRadius = val;
@@ -1656,6 +2353,9 @@
         state.exportSettings.quality = pct / 100;
         $('val-export-quality').textContent = `${pct}%`;
       });
+      $('select-target-size').addEventListener('change', (e) => {
+        state.exportSettings.maxBytes = Number(e.target.value) || 0;
+      });
 
       $('toggle-watermark').addEventListener('change', (e) => {
         state.exportSettings.watermark.enabled = e.target.checked;
@@ -1680,10 +2380,25 @@
       $('btn-export-download').addEventListener('click', () => runExportAudit(true));
       $('btn-export-verify').addEventListener('click', () => runExportAudit(false));
       $('btn-export-copy').addEventListener('click', copyCleanPngToClipboard);
+      $('btn-export-base64').addEventListener('click', copyBase64DataUri);
+      $('btn-export-cert').addEventListener('click', downloadAuditCertificate);
 
       // Batch view controls
       $('toggle-batch-icc').addEventListener('change', (e) => {
         state.batchPreserveIcc = e.target.checked;
+      });
+      $('toggle-batch-anon').addEventListener('change', (e) => {
+        state.batchAnonymize = e.target.checked;
+      });
+      $('toggle-batch-audit').addEventListener('change', (e) => {
+        state.batchIncludeAudit = e.target.checked;
+      });
+      $('toggle-batch-watermark').addEventListener('change', (e) => {
+        state.batchWatermarkEnabled = e.target.checked;
+        $('batch-watermark-row').classList.toggle('hidden', !e.target.checked);
+      });
+      $('input-batch-watermark').addEventListener('input', (e) => {
+        state.batchWatermarkText = e.target.value;
       });
       $('btn-batch-load-samples').addEventListener('click', async () => {
         const [s1, s2] = await Promise.all([createDemoScreenshotSample(), createDemoGpsPhotoSample()]);
@@ -1699,19 +2414,42 @@
         renderBatchView();
         showToast(`Scrubbed all ${state.batchItems.length} files cleanly`, 'success');
       });
-      $('btn-batch-zip').addEventListener('click', () => {
+      $('btn-batch-zip').addEventListener('click', async () => {
         const scrubbed = state.batchItems.filter((i) => i.scrubResult);
         if (!scrubbed.length) return;
-        const zipEntries = scrubbed.map((item) => {
+        const zipEntries = scrubbed.map((item, idx) => {
           const ext = item.reportBefore.format === 'png' ? 'png' : item.reportBefore.format === 'webp' ? 'webp' : 'jpg';
+          const outName = state.batchAnonymize
+            ? `clean-${String(idx + 1).padStart(3, '0')}.${ext}`
+            : `${item.name.replace(/\.[^.]+$/, '')}-scrubbed.${ext}`;
           return {
-            name: `${item.name.replace(/\.[^.]+$/, '')}-scrubbed.${ext}`,
-            data: item.scrubResult.bytes
+            name: outName,
+            data: item.scrubResult.bytes,
+            origName: item.name,
+            item
           };
         });
+
+        if (state.batchIncludeAudit) {
+          const summary = await Promise.all(
+            zipEntries.map(async (entry) => ({
+              outputFile: entry.name,
+              originalFile: state.batchAnonymize ? '[REDACTED]' : entry.origName,
+              removedTags: entry.item.scrubResult.removedCount,
+              strippedBytes: entry.item.scrubResult.strippedBytes,
+              remainingTags: entry.item.scrubResult.reportAfter.tags.length,
+              outputSha256: await sha256Hex(entry.data)
+            }))
+          );
+          zipEntries.push({
+            name: '_nulltrace-audit.json',
+            data: new TextEncoder().encode(JSON.stringify({ generatedAt: new Date().toISOString(), files: summary }, null, 2))
+          });
+        }
+
         const archive = createZipArchive(zipEntries);
         downloadBytes(archive, 'nulltrace-scrubbed-batch.zip', 'application/zip');
-        showToast(`Downloaded ZIP with ${zipEntries.length} clean files`, 'success');
+        showToast(`Downloaded ZIP with ${scrubbed.length} clean files`, 'success');
       });
       $('btn-batch-clear').addEventListener('click', () => {
         state.batchItems.forEach((i) => i.thumbUrl && URL.revokeObjectURL(i.thumbUrl));
@@ -1774,14 +2512,25 @@
           $('btn-redo').click();
           return;
         }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && state.selectedLayerId) {
+          e.preventDefault();
+          duplicateLayerById(state.selectedLayerId);
+          return;
+        }
         if (e.key === '?' ) {
           $('shortcuts-modal').classList.toggle('hidden');
           return;
         }
         if (e.key === 'Escape') {
+          if (e.shiftKey) {
+            panicWipe();
+            return;
+          }
           $('shortcuts-modal').classList.add('hidden');
+          $('xmp-modal').classList.add('hidden');
           state.selectedLayerId = null;
           state.cropDraft = null;
+          state.snapPreview = null;
           renderDisplay();
           renderLayersList();
           return;
@@ -1791,15 +2540,32 @@
           deleteLayerById(state.selectedLayerId);
           return;
         }
+        if (state.selectedLayerId && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          const snap = currentSnapshot();
+          if (snap.sourceCanvas) {
+            e.preventDefault();
+            const step = e.shiftKey ? 10 : 1;
+            const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+            const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+            mutateLayers((next) => {
+              const idx = next.findIndex((l) => l.id === state.selectedLayerId);
+              if (idx >= 0) next[idx] = nudgeLayer(next[idx], dx, dy, snap.sourceCanvas.width, snap.sourceCanvas.height);
+            });
+            return;
+          }
+        }
 
         const keyMap = {
           v: 'select',
+          l: 'snap',
           p: 'pixelate',
           b: 'solid',
           n: 'noise',
+          f: 'brush',
           g: 'blur',
           h: 'highlight',
           a: 'arrow',
+          t: 'text',
           s: 'step',
           c: 'crop'
         };

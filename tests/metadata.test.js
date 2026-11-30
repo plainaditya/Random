@@ -8,7 +8,8 @@ const {
   inspectImageMetadata,
   scrubImageMetadata,
   injectPngTextChunks,
-  injectJpegApp1
+  injectJpegApp1,
+  sha256Hex
 } = require('../src/core/metadata');
 const { buildSampleExifPayload } = require('../src/core/sampleGenerator');
 
@@ -235,4 +236,17 @@ test('inspects and scrubs WebP EXIF and XMP chunks and clears VP8X feature flags
   assert.equal(riffSize, res.bytes.length - 8);
   // Check VP8X flags cleared EXIF (0x08) and XMP (0x04)
   assert.equal(res.bytes[20] & 0x0c, 0);
+});
+
+test('populates binary byteMap segments, rawXmp, and SHA-256 fingerprint', async () => {
+  const basePng = makeMinimalPng(640, 480);
+  const tagged = injectPngTextChunks(basePng, [['Author', 'Tester']]);
+  const rep = inspectImageMetadata(tagged);
+  assert.ok(Array.isArray(rep.byteMap) && rep.byteMap.length >= 4);
+  assert.ok(rep.byteMap.some((s) => s.label === 'tEXt' && s.kind === 'privacy'));
+  assert.ok(rep.byteMap.some((s) => s.label === 'IDAT' && s.kind === 'image'));
+
+  const hash = await sha256Hex(tagged);
+  assert.equal(hash.length, 64);
+  assert.match(hash, /^[0-9a-f]{64}$/);
 });
