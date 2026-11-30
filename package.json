@@ -1,0 +1,16 @@
+{
+  "name": "nulltrace",
+  "version": "1.0.0",
+  "description": "Zero-upload client-side image redaction studio, binary EXIF/PNG metadata forensics inspector, and batch privacy scrubber.",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "keywords": [
+    "privacy",
+    "exif-scrubber",
+    "redaction",
+    "metadata-remover",
+    "client-side"
+  ],
+  "license": "MIT"
+}

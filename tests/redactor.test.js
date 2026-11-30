@@ -1,0 +1,85 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  normalizeRect,
+  clampRect,
+  hitTestLayer,
+  hitTestHandle,
+  applyHandleDrag,
+  remapLayersForCrop,
+  HistoryStack
+} = require('../src/core/redactor');
+
+test('normalizes and clamps rectangles cleanly within image bounds', () => {
+  const norm = normalizeRect(120, 90, 20, 30);
+  assert.deepEqual(norm, { x: 20, y: 30, width: 100, height: 60 });
+
+  const clamped = clampRect({ x: -15.4, y: 10.2, width: 250.6, height: 100 }, 200, 80);
+  assert.deepEqual(clamped, { x: 0, y: 10, width: 200, height: 70 });
+});
+
+test('hit-tests top-most visible layers and handles across rect, arrow, and step types', () => {
+  const layers = [
+    { id: 1, type: 'pixelate', x: 10, y: 10, width: 100, height: 40 },
+    { id: 2, type: 'solid', x: 30, y: 20, width: 100, height: 40, hidden: true },
+    { id: 3, type: 'arrow', x1: 200, y1: 200, x2: 300, y2: 200, strokeWidth: 4 },
+    { id: 4, type: 'step', x: 400, y: 120, step: 1, radius: 18 }
+  ];
+
+  // Hidden layer 2 skipped -> hits layer 1
+  assert.equal(hitTestLayer(layers, 40, 30)?.id, 1);
+  // Arrow line hit
+  assert.equal(hitTestLayer(layers, 250, 203)?.id, 3);
+  // Step badge hit
+  assert.equal(hitTestLayer(layers, 410, 125)?.id, 4);
+
+  // Resize handle drag on se corner of layer 1
+  const se = hitTestHandle(layers[0], 110, 50);
+  assert.equal(se?.id, 'se');
+  const resized = applyHandleDrag(layers[0], 'se', 160, 95, 500, 500);
+  assert.deepEqual({ x: resized.x, y: resized.y, width: resized.width, height: resized.height }, {
+    x: 10,
+    y: 10,
+    width: 150,
+    height: 85
+  });
+});
+
+test('remaps and clips redaction layers accurately on crop', () => {
+  const layers = [
+    { id: 1, type: 'pixelate', x: 10, y: 10, width: 30, height: 20 }, // outside crop
+    { id: 2, type: 'solid', x: 80, y: 90, width: 100, height: 60 },   // overlaps crop
+    { id: 3, type: 'step', x: 150, y: 140, step: 1 }                  // inside crop
+  ];
+
+  const remapped = remapLayersForCrop(layers, { x: 100, y: 100, width: 200, height: 150 });
+  assert.equal(remapped.length, 2);
+  assert.deepEqual(
+    { id: remapped[0].id, x: remapped[0].x, y: remapped[0].y, width: remapped[0].width, height: remapped[0].height },
+    { id: 2, x: 0, y: 0, width: 80, height: 50 }
+  );
+  assert.deepEqual({ id: remapped[1].id, x: remapped[1].x, y: remapped[1].y }, { id: 3, x: 50, y: 40 });
+});
+
+test('HistoryStack manages undo/redo and preserves sourceCanvas object references', () => {
+  const mockCanvasA = { width: 100, height: 100, tag: 'A' };
+  const mockCanvasB = { width: 80, height: 80, tag: 'B' };
+
+  const history = new HistoryStack({ sourceCanvas: mockCanvasA, layers: [] });
+  assert.equal(history.canUndo(), false);
+
+  history.push({ sourceCanvas: mockCanvasA, layers: [{ id: 1, type: 'solid' }] });
+  history.push({ sourceCanvas: mockCanvasB, layers: [{ id: 1, type: 'solid' }] });
+  assert.equal(history.canUndo(), true);
+
+  const prev = history.undo();
+  assert.equal(prev.sourceCanvas, mockCanvasA);
+  assert.equal(prev.layers.length, 1);
+  assert.equal(history.canRedo(), true);
+
+  // Pushing after undo truncates forward branch
+  history.push({ sourceCanvas: mockCanvasA, layers: [{ id: 1 }, { id: 2 }] });
+  assert.equal(history.canRedo(), false);
+  assert.equal(history.current().layers.length, 2);
+});

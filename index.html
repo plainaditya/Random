@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NullTrace — Client-Side Image Redaction & Metadata Forensics</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2'%3E%3Cpath d='M12 2.5 4.5 5.5v6c0 5.1 3.2 9.4 7.5 10.5 4.3-1.1 7.5-5.4 7.5-10.5v-6L12 2.5Z'/%3E%3Cpath d='M9 12.2 11 14.2 15.2 10'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="styles/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand">
+          <span class="brand-mark" data-icon="shield"></span>
+          <span>NullTrace</span>
+        </div>
+        <div id="file-chip" class="file-chip hidden">
+          <span id="file-chip-name" class="file-chip-name">No image</span>
+          <span id="file-chip-dims" class="mono"></span>
+        </div>
+      </div>
+
+      <div class="header-center">
+        <div class="mode-switch" role="tablist" aria-label="Workspace mode">
+          <button id="mode-editor-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">
+            Redact &amp; Annotate
+          </button>
+          <button id="mode-batch-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
+            Batch Scrub <span id="batch-count-badge" class="badge-count">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <div id="header-status-pill" class="status-pill clean hidden"></div>
+        <button id="btn-compare" class="icon-btn" type="button" title="Before / After Compare (Spacebar hold or toggle)" disabled>
+          <span data-icon="compare"></span>
+          <span class="btn-label">Compare</span>
+        </button>
+        <button id="btn-undo" class="icon-btn" type="button" title="Undo (Ctrl+Z)" disabled>
+          <span data-icon="undo"></span>
+        </button>
+        <button id="btn-redo" class="icon-btn" type="button" title="Redo (Ctrl+Y)" disabled>
+          <span data-icon="redo"></span>
+        </button>
+        <button id="btn-shortcuts" class="icon-btn" type="button" title="Keyboard Shortcuts (?)">
+          <span data-icon="help"></span>
+        </button>
+        <button id="btn-header-export" class="primary-btn" type="button" disabled>
+          <span data-icon="download"></span>
+          <span>Export Clean</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Single Image Redactor View -->
+      <section id="view-editor" class="editor-view">
+        <!-- Left Tool Rail -->
+        <aside class="tool-rail" aria-label="Redaction and annotation tools">
+          <button class="tool-btn active" data-tool="select" type="button" title="Select / Move / Resize (V)">
+            <span data-icon="cursor"></span>
+            <span class="tool-shortcut">V</span>
+          </button>
+          <button class="tool-btn" data-tool="pixelate" type="button" title="Block Pixelate Redaction — Irreversible (P)">
+            <span data-icon="pixelate"></span>
+            <span class="tool-shortcut">P</span>
+          </button>
+          <button class="tool-btn" data-tool="solid" type="button" title="Solid Blackout Redaction — Irreversible (B)">
+            <span data-icon="solid"></span>
+            <span class="tool-shortcut">B</span>
+          </button>
+          <button class="tool-btn" data-tool="noise" type="button" title="Cryptographic Noise Redaction — Irreversible (N)">
+            <span data-icon="noise"></span>
+            <span class="tool-shortcut">N</span>
+          </button>
+          <button class="tool-btn" data-tool="blur" type="button" title="Gaussian Blur (G)">
+            <span data-icon="blur"></span>
+            <span class="tool-shortcut">G</span>
+          </button>
+
+          <div class="tool-divider"></div>
+
+          <button class="tool-btn" data-tool="highlight" type="button" title="Highlight Box (H)">
+            <span data-icon="highlight"></span>
+            <span class="tool-shortcut">H</span>
+          </button>
+          <button class="tool-btn" data-tool="arrow" type="button" title="Callout Arrow (A)">
+            <span data-icon="arrow"></span>
+            <span class="tool-shortcut">A</span>
+          </button>
+          <button class="tool-btn" data-tool="step" type="button" title="Numbered Step Badge (S)">
+            <span data-icon="step"></span>
+            <span class="tool-shortcut">S</span>
+          </button>
+          <button class="tool-btn" data-tool="crop" type="button" title="Crop Image (C)">
+            <span data-icon="crop"></span>
+            <span class="tool-shortcut">C</span>
+          </button>
+
+          <div class="tool-divider"></div>
+
+          <button id="btn-zoom-in" class="tool-btn" type="button" title="Zoom In (+)">
+            <span data-icon="zoomIn"></span>
+          </button>
+          <button id="btn-zoom-out" class="tool-btn" type="button" title="Zoom Out (-)">
+            <span data-icon="zoomOut"></span>
+          </button>
+          <button id="btn-zoom-fit" class="tool-btn" type="button" title="Fit to Viewport (0)">
+            <span data-icon="fit"></span>
+          </button>
+        </aside>
+
+        <!-- Center Stage -->
+        <div class="viewport-column">
+          <div id="viewport-stage" class="viewport-stage">
+            <!-- Empty Drop & Paste Vault -->
+            <div id="empty-vault" class="empty-vault">
+              <div class="vault-badge">
+                <span data-icon="shield" style="width:14px;height:14px;display:inline-flex;"></span>
+                <span>100% Local Browser Processing · Zero Uploads</span>
+              </div>
+              <h1>Redact Secrets &amp; Strip Hidden EXIF Metadata</h1>
+              <p>
+                Drop a screenshot or camera photo, or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste from clipboard.
+                Inspect GPS coordinates, camera fingerprints, and PNG text chunks — then destroy sensitive pixels irreversibly.
+              </p>
+
+              <div class="vault-actions">
+                <button id="btn-open-single" class="primary-btn" type="button">
+                  <span data-icon="upload"></span>
+                  <span>Open Image</span>
+                </button>
+                <button id="btn-open-batch-from-vault" class="secondary-btn" type="button">
+                  <span data-icon="layers"></span>
+                  <span>Batch Scrub Multiple Photos</span>
+                </button>
+              </div>
+
+              <div class="vault-samples">
+                <div class="vault-samples-label">Try Instant Client-Side Samples (Generated in Memory)</div>
+                <div class="sample-grid">
+                  <button id="btn-demo-screenshot" class="sample-card" type="button">
+                    <div class="sample-card-title">
+                      <span>Debug Screenshot Leak</span>
+                      <span class="sample-tag">PNG tEXt + Keys</span>
+                    </div>
+                    <div class="sample-card-desc">
+                      Fake API keys, card number, internal IP &amp; embedded workstation path metadata.
+                    </div>
+                  </button>
+                  <button id="btn-demo-photo" class="sample-card" type="button">
+                    <div class="sample-card-title">
+                      <span>GPS Camera Photo</span>
+                      <span class="sample-tag">EXIF + GPS Coords</span>
+                    </div>
+                    <div class="sample-card-desc">
+                      Authentic binary JPEG with camera serial, timestamp &amp; exact GPS coordinates.
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div class="trust-strip">
+                <span>• Cryptographic Noise &amp; True Block Pixelation</span>
+                <span>• Binary JPEG/PNG/WebP Forensics</span>
+                <span>• Self-Verified Clean Exports</span>
+              </div>
+            </div>
+
+            <!-- Interactive Canvas Wrapper -->
+            <div id="canvas-frame-wrap" class="canvas-frame-wrap hidden">
+              <div class="checkerboard-bg">
+                <canvas id="display-canvas"></canvas>
+                <div id="compare-layer" class="compare-layer hidden">
+                  <div id="compare-original-clip" class="compare-original-clip">
+                    <canvas id="compare-original-canvas"></canvas>
+                  </div>
+                  <div id="compare-divider" class="compare-divider">
+                    <div class="compare-handle">⇄</div>
+                  </div>
+                  <div class="compare-label before">BEFORE (RAW)</div>
+                  <div class="compare-label after">AFTER (SANITIZED)</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Precision Loupe -->
+            <div id="loupe-box" class="loupe-box hidden">
+              <canvas id="loupe-canvas" width="148" height="148"></canvas>
+              <div class="loupe-meta">
+                <span id="loupe-coords">0, 0</span>
+                <span>2.5×</span>
+              </div>
+            </div>
+
+            <!-- Crop Confirm Floating Toolbar -->
+            <div id="crop-bar" class="crop-bar hidden">
+              <span id="crop-dims-label" class="mono" style="font-size:11.5px;color:#94a3b8;">Drag to select crop</span>
+              <button id="btn-crop-apply" class="primary-btn" type="button" style="height:28px;">Apply Crop</button>
+              <button id="btn-crop-cancel" class="secondary-btn" type="button" style="height:28px;">Cancel</button>
+            </div>
+          </div>
+
+          <!-- Bottom Status Bar -->
+          <div class="viewport-footer">
+            <div class="viewport-footer-group">
+              <span id="status-tool-hint">Tool: Select · Click any layer to move or resize</span>
+            </div>
+            <div class="viewport-footer-group">
+              <span id="status-cursor-coords" class="mono">—</span>
+              <span id="status-zoom-pct" class="zoom-pill">100%</span>
+              <button id="btn-replace-image" class="secondary-btn hidden" type="button" style="min-height:26px;padding:3px 9px;font-size:11px;white-space:nowrap;">
+                Load New Image
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Inspector Panel -->
+        <aside class="inspector-panel">
+          <div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
+            <button class="inspector-tab active" data-tab="forensics" type="button" role="tab" aria-selected="true">Forensics</button>
+            <button class="inspector-tab" data-tab="tool" type="button" role="tab" aria-selected="false">Tool &amp; Frame</button>
+            <button class="inspector-tab" data-tab="export" type="button" role="tab" aria-selected="false">Export</button>
+          </div>
+
+          <div class="inspector-body">
+            <!-- Tab 1: Metadata Forensics & Layers -->
+            <div id="tab-forensics" class="inspector-tab-pane">
+              <div class="panel-card">
+                <div class="panel-title">
+                  <span>Metadata Audit</span>
+                  <span id="forensics-format-badge" class="mono">—</span>
+                </div>
+                <div id="forensics-risk-banner" class="risk-banner clean">
+                  <div class="risk-banner-head">
+                    <span>No Image Loaded</span>
+                  </div>
+                  <div class="risk-banner-sub">Load or paste an image to inspect binary EXIF, XMP, and PNG text chunks.</div>
+                </div>
+                <div id="forensics-actions" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+                  <button id="btn-lossless-scrub" class="secondary-btn" type="button">
+                    <span data-icon="shield"></span>
+                    <span>Scrub Metadata Losslessly &amp; Download</span>
+                  </button>
+                  <div id="lossless-proof-note" class="security-note safe hidden"></div>
+                </div>
+                <div id="forensics-tags-list" class="meta-list"></div>
+              </div>
+
+              <div class="panel-card" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Redactions &amp; Callouts (<span id="layer-count">0</span>)</span>
+                  <button id="btn-clear-layers" class="mini-btn danger" type="button" title="Clear all layers">
+                    <span data-icon="trash"></span>
+                  </button>
+                </div>
+                <div id="layers-list" class="layers-list">
+                  <div style="color:var(--text-muted);font-size:12px;">No layers yet. Pick Pixelate, Blackout, or Noise to redact areas.</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Tool Properties & Studio Frame -->
+            <div id="tab-tool" class="inspector-tab-pane hidden">
+              <div class="panel-card">
+                <div class="panel-title">
+                  <span>Active Tool Settings</span>
+                  <span id="active-tool-badge" class="mono">Select</span>
+                </div>
+
+                <div id="tool-security-note" class="security-note safe">
+                  Select an existing redaction box to adjust or delete it.
+                </div>
+
+                <div id="ctrl-block-size" class="control-row hidden">
+                  <label class="control-label" for="range-block-size">
+                    <span>Block Size</span>
+                    <strong id="val-block-size">14 px</strong>
+                  </label>
+                  <input id="range-block-size" type="range" min="6" max="36" step="2" value="14" />
+                </div>
+
+                <div id="ctrl-blur-radius" class="control-row hidden">
+                  <label class="control-label" for="range-blur-radius">
+                    <span>Blur Radius</span>
+                    <strong id="val-blur-radius">16 px</strong>
+                  </label>
+                  <input id="range-blur-radius" type="range" min="4" max="36" step="2" value="16" />
+                </div>
+
+                <div id="ctrl-stroke-width" class="control-row hidden">
+                  <label class="control-label" for="range-stroke-width">
+                    <span>Stroke / Badge Size</span>
+                    <strong id="val-stroke-width">4 px</strong>
+                  </label>
+                  <input id="range-stroke-width" type="range" min="2" max="10" step="1" value="4" />
+                </div>
+
+                <div id="ctrl-color-swatches" class="control-row hidden">
+                  <span class="control-label">Color</span>
+                  <div id="color-swatches" class="swatch-grid"></div>
+                </div>
+              </div>
+
+              <div class="panel-card" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Studio Frame Wrapper</span>
+                </div>
+                <div class="toggle-row">
+                  <span>Wrap in Presentation Frame</span>
+                  <label class="switch">
+                    <input id="toggle-frame" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div id="frame-controls" class="hidden" style="display:flex;flex-direction:column;gap:10px;margin-top:4px;">
+                  <div class="control-row">
+                    <span class="control-label">Backdrop</span>
+                    <div id="backdrop-grid" class="backdrop-grid"></div>
+                  </div>
+                  <div class="control-row">
+                    <label class="control-label" for="range-frame-padding">
+                      <span>Padding</span>
+                      <strong id="val-frame-padding">36 px</strong>
+                    </label>
+                    <input id="range-frame-padding" type="range" min="12" max="80" step="4" value="36" />
+                  </div>
+                  <div class="control-row">
+                    <label class="control-label" for="range-frame-radius">
+                      <span>Corner Radius</span>
+                      <strong id="val-frame-radius">14 px</strong>
+                    </label>
+                    <input id="range-frame-radius" type="range" min="0" max="28" step="2" value="14" />
+                  </div>
+                  <div class="toggle-row">
+                    <span>Window Dots Bar</span>
+                    <label class="switch">
+                      <input id="toggle-frame-bar" type="checkbox" checked />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 3: Export & Verification -->
+            <div id="tab-export" class="inspector-tab-pane hidden">
+              <div class="panel-card">
+                <div class="panel-title">
+                  <span>Output Format (Zero Metadata)</span>
+                </div>
+                <div class="segmented" id="format-segmented">
+                  <button class="seg-btn active" data-format="image/png" type="button">PNG</button>
+                  <button class="seg-btn" data-format="image/jpeg" type="button">JPEG</button>
+                  <button class="seg-btn" data-format="image/webp" type="button">WebP</button>
+                </div>
+
+                <div id="ctrl-export-quality" class="control-row hidden">
+                  <label class="control-label" for="range-export-quality">
+                    <span>Compression Quality</span>
+                    <strong id="val-export-quality">92%</strong>
+                  </label>
+                  <input id="range-export-quality" type="range" min="50" max="100" step="2" value="92" />
+                </div>
+              </div>
+
+              <div class="panel-card" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Optional Watermark</span>
+                </div>
+                <div class="toggle-row">
+                  <span>Enable Watermark</span>
+                  <label class="switch">
+                    <input id="toggle-watermark" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div id="watermark-controls" class="hidden" style="display:flex;flex-direction:column;gap:10px;margin-top:4px;">
+                  <input id="input-watermark-text" class="text-input" type="text" value="CONFIDENTIAL — DO NOT DISTRIBUTE" placeholder="Watermark text..." />
+                  <select id="select-watermark-mode" class="select-input">
+                    <option value="tiled">Diagonal Pattern</option>
+                    <option value="corner">Bottom-Right Stamp</option>
+                  </select>
+                  <div class="control-row">
+                    <label class="control-label" for="range-watermark-opacity">
+                      <span>Opacity</span>
+                      <strong id="val-watermark-opacity">22%</strong>
+                    </label>
+                    <input id="range-watermark-opacity" type="range" min="8" max="60" step="2" value="22" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel-card" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Verify &amp; Save</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:8px;">
+                  <button id="btn-export-download" class="primary-btn" type="button" style="justify-content:center;height:36px;" disabled>
+                    <span data-icon="download"></span>
+                    <span>Download Sanitized Image</span>
+                  </button>
+                  <button id="btn-export-copy" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="copy"></span>
+                    <span>Copy Clean PNG to Clipboard</span>
+                  </button>
+                  <button id="btn-export-verify" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="check"></span>
+                    <span>Run Pre-Export Byte Audit</span>
+                  </button>
+                </div>
+                <div id="export-verify-box" class="security-note safe hidden"></div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Batch Metadata Scrub View -->
+      <section id="view-batch" class="batch-view hidden">
+        <div class="batch-container">
+          <div class="batch-hero">
+            <div>
+              <h2>Batch Lossless Metadata Scrubber</h2>
+              <p>
+                Strips JPEG EXIF/GPS/XMP/IPTC, PNG text/eXIf/tIME chunks, and WebP metadata without re-compressing pixels.
+              </p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button id="btn-batch-add" class="secondary-btn" type="button">
+                <span data-icon="upload"></span>
+                <span>Add Images</span>
+              </button>
+              <button id="btn-batch-load-samples" class="secondary-btn" type="button">
+                <span>Load Sample Pair</span>
+              </button>
+              <button id="btn-batch-scrub-all" class="primary-btn" type="button" disabled>
+                <span data-icon="shield"></span>
+                <span>Scrub All Files</span>
+              </button>
+              <button id="btn-batch-zip" class="secondary-btn" type="button" disabled>
+                <span data-icon="zip"></span>
+                <span>Download All (.zip)</span>
+              </button>
+              <button id="btn-batch-clear" class="icon-btn" type="button" title="Clear batch queue" disabled>
+                <span data-icon="trash"></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Queued Images</div>
+              <div id="kpi-files" class="kpi-value">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Metadata Tags Found</div>
+              <div id="kpi-tags" class="kpi-value">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">GPS Leaks Detected</div>
+              <div id="kpi-gps" class="kpi-value" style="color:#f87171;">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Bytes Stripped</div>
+              <div id="kpi-saved" class="kpi-value" style="color:#34d399;">0 B</div>
+            </div>
+          </div>
+
+          <div class="panel-card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+            <div class="toggle-row" style="gap:12px;">
+              <span>Preserve ICC Color Profiles (Recommended for photography)</span>
+              <label class="switch">
+                <input id="toggle-batch-icc" type="checkbox" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <span style="font-size:11.5px;color:var(--text-muted);">
+              Note: Photos with rotated EXIF orientation (>1) are automatically normalized cleanly on scrub.
+            </span>
+          </div>
+
+          <div id="batch-dropzone" class="batch-dropzone">
+            <div style="font-weight:600;margin-bottom:4px;">Drop JPEG, PNG, or WebP files here</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Everything runs in your browser memory — nothing leaves your device.</div>
+          </div>
+
+          <div id="batch-list" class="batch-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Shortcuts Modal -->
+  <div id="shortcuts-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="shortcuts-title">Keyboard Shortcuts</h3>
+        <button id="btn-close-shortcuts" class="icon-btn" type="button">✕</button>
+      </div>
+      <div class="shortcut-list">
+        <div class="shortcut-row"><span>Select / Move</span><kbd>V</kbd></div>
+        <div class="shortcut-row"><span>Block Pixelate</span><kbd>P</kbd></div>
+        <div class="shortcut-row"><span>Solid Blackout</span><kbd>B</kbd></div>
+        <div class="shortcut-row"><span>Crypto Noise</span><kbd>N</kbd></div>
+        <div class="shortcut-row"><span>Gaussian Blur</span><kbd>G</kbd></div>
+        <div class="shortcut-row"><span>Highlight Box</span><kbd>H</kbd></div>
+        <div class="shortcut-row"><span>Callout Arrow</span><kbd>A</kbd></div>
+        <div class="shortcut-row"><span>Step Badge</span><kbd>S</kbd></div>
+        <div class="shortcut-row"><span>Crop Image</span><kbd>C</kbd></div>
+        <div class="shortcut-row"><span>Fit View</span><kbd>0</kbd></div>
+        <div class="shortcut-row"><span>Undo</span><kbd>Ctrl+Z</kbd></div>
+        <div class="shortcut-row"><span>Redo</span><kbd>Ctrl+Y</kbd></div>
+        <div class="shortcut-row"><span>Delete Layer</span><kbd>Del</kbd></div>
+        <div class="shortcut-row"><span>Paste Image</span><kbd>Ctrl+V</kbd></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <input id="file-input-single" type="file" accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
+  <input id="file-input-batch" type="file" multiple accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
+
+  <script defer src="src/core/crc32.js"></script>
+  <script defer src="src/core/zip.js"></script>
+  <script defer src="src/core/metadata.js"></script>
+  <script defer src="src/core/redactor.js"></script>
+  <script defer src="src/core/sampleGenerator.js"></script>
+  <script defer src="src/ui/icons.js"></script>
+  <script defer src="src/ui/app.js"></script>
+  <script defer src="src/ui/main.js"></script>
+</body>
+</html>

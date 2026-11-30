@@ -1,0 +1,655 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.NullTrace = root.NullTrace || {};
+    Object.assign(root.NullTrace, factory());
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const REDACTION_TYPES = new Set(['solid', 'pixelate', 'noise', 'blur']);
+
+  const STUDIO_BACKDROPS = {
+    obsidian: {
+      label: 'Obsidian',
+      stops: ['#0f172a', '#1e293b', '#090d16'],
+      swatch: 'linear-gradient(135deg, #0f172a, #1e293b)'
+    },
+    indigo: {
+      label: 'Midnight Indigo',
+      stops: ['#1e1b4b', '#312e81', '#0f172a'],
+      swatch: 'linear-gradient(135deg, #312e81, #0f172a)'
+    },
+    emerald: {
+      label: 'Deep Teal',
+      stops: ['#042f2e', '#115e59', '#090d16'],
+      swatch: 'linear-gradient(135deg, #115e59, #042f2e)'
+    },
+    amber: {
+      label: 'Warm Copper',
+      stops: ['#451a03', '#78350f', '#1c1917'],
+      swatch: 'linear-gradient(135deg, #78350f, #1c1917)'
+    },
+    paper: {
+      label: 'Light Paper',
+      stops: ['#f1f5f9', '#e2e8f0', '#cbd5e1'],
+      swatch: 'linear-gradient(135deg, #f8fafc, #cbd5e1)',
+      lightText: false
+    },
+    transparent: {
+      label: 'Transparent',
+      stops: null,
+      swatch: 'repeating-conic-gradient(#334155 0% 25%, #1e293b 0% 50%) 50% / 10px 10px'
+    }
+  };
+
+  function normalizeRect(x1, y1, x2, y2) {
+    const x = Math.min(x1, x2);
+    const y = Math.min(y1, y2);
+    const width = Math.abs(x2 - x1);
+    const height = Math.abs(y2 - y1);
+    return { x, y, width, height };
+  }
+
+  function clampRect(rect, maxW, maxH) {
+    const x = Math.max(0, Math.min(maxW, Math.round(rect.x)));
+    const y = Math.max(0, Math.min(maxH, Math.round(rect.y)));
+    const right = Math.max(x, Math.min(maxW, Math.round(rect.x + rect.width)));
+    const bottom = Math.max(y, Math.min(maxH, Math.round(rect.y + rect.height)));
+    return {
+      x,
+      y,
+      width: Math.max(0, right - x),
+      height: Math.max(0, bottom - y)
+    };
+  }
+
+  function distanceToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function hitTestLayer(layers, px, py, tolerance = 8) {
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const layer = layers[i];
+      if (layer.hidden) continue;
+
+      if (layer.type === 'arrow') {
+        if (distanceToSegment(px, py, layer.x1, layer.y1, layer.x2, layer.y2) <= tolerance + (layer.strokeWidth || 4) / 2) {
+          return layer;
+        }
+      } else if (layer.type === 'step') {
+        const radius = layer.radius || 18;
+        if (Math.hypot(px - layer.x, py - layer.y) <= radius + 4) {
+          return layer;
+        }
+      } else {
+        if (
+          px >= layer.x - tolerance &&
+          px <= layer.x + layer.width + tolerance &&
+          py >= layer.y - tolerance &&
+          py <= layer.y + layer.height + tolerance
+        ) {
+          return layer;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getLayerHandles(layer) {
+    if (!layer) return [];
+    if (layer.type === 'arrow') {
+      return [
+        { id: 'start', x: layer.x1, y: layer.y1, cursor: 'grab' },
+        { id: 'end', x: layer.x2, y: layer.y2, cursor: 'grab' }
+      ];
+    }
+    if (layer.type === 'step') {
+      return [];
+    }
+    const { x, y, width, height } = layer;
+    const mx = x + width / 2;
+    const my = y + height / 2;
+    return [
+      { id: 'nw', x, y, cursor: 'nwse-resize' },
+      { id: 'n', x: mx, y, cursor: 'ns-resize' },
+      { id: 'ne', x: x + width, y, cursor: 'nesw-resize' },
+      { id: 'e', x: x + width, y: my, cursor: 'ew-resize' },
+      { id: 'se', x: x + width, y: y + height, cursor: 'nwse-resize' },
+      { id: 's', x: mx, y: y + height, cursor: 'ns-resize' },
+      { id: 'sw', x, y: y + height, cursor: 'nesw-resize' },
+      { id: 'w', x, y: my, cursor: 'ew-resize' }
+    ];
+  }
+
+  function hitTestHandle(layer, px, py, radius = 9) {
+    const handles = getLayerHandles(layer);
+    for (const h of handles) {
+      if (Math.hypot(px - h.x, py - h.y) <= radius) {
+        return h;
+      }
+    }
+    return null;
+  }
+
+  function applyHandleDrag(layer, handleId, px, py, maxW, maxH) {
+    const updated = { ...layer };
+    if (layer.type === 'arrow') {
+      const cx = Math.max(0, Math.min(maxW, px));
+      const cy = Math.max(0, Math.min(maxH, py));
+      if (handleId === 'start') {
+        updated.x1 = cx;
+        updated.y1 = cy;
+      } else if (handleId === 'end') {
+        updated.x2 = cx;
+        updated.y2 = cy;
+      }
+      return updated;
+    }
+
+    let left = layer.x;
+    let top = layer.y;
+    let right = layer.x + layer.width;
+    let bottom = layer.y + layer.height;
+
+    if (handleId.includes('w')) left = Math.min(right - 8, Math.max(0, px));
+    if (handleId.includes('e')) right = Math.max(left + 8, Math.min(maxW, px));
+    if (handleId.includes('n')) top = Math.min(bottom - 8, Math.max(0, py));
+    if (handleId.includes('s')) bottom = Math.max(top + 8, Math.min(maxH, py));
+
+    updated.x = Math.round(left);
+    updated.y = Math.round(top);
+    updated.width = Math.round(right - left);
+    updated.height = Math.round(bottom - top);
+    return updated;
+  }
+
+  function remapLayersForCrop(layers, cropRect) {
+    const cx = cropRect.x;
+    const cy = cropRect.y;
+    const cw = cropRect.width;
+    const ch = cropRect.height;
+    const next = [];
+
+    for (const layer of layers) {
+      if (layer.type === 'arrow') {
+        const nx1 = layer.x1 - cx;
+        const ny1 = layer.y1 - cy;
+        const nx2 = layer.x2 - cx;
+        const ny2 = layer.y2 - cy;
+        const inBounds =
+          (nx1 >= -20 && nx1 <= cw + 20 && ny1 >= -20 && ny1 <= ch + 20) ||
+          (nx2 >= -20 && nx2 <= cw + 20 && ny2 >= -20 && ny2 <= ch + 20);
+        if (inBounds) {
+          next.push({ ...layer, x1: nx1, y1: ny1, x2: nx2, y2: ny2 });
+        }
+      } else if (layer.type === 'step') {
+        const nx = layer.x - cx;
+        const ny = layer.y - cy;
+        if (nx >= 0 && nx <= cw && ny >= 0 && ny <= ch) {
+          next.push({ ...layer, x: nx, y: ny });
+        }
+      } else {
+        const shifted = {
+          ...layer,
+          x: layer.x - cx,
+          y: layer.y - cy
+        };
+        const clamped = clampRect(shifted, cw, ch);
+        if (clamped.width >= 4 && clamped.height >= 4) {
+          next.push({ ...shifted, ...clamped });
+        }
+      }
+    }
+    return next;
+  }
+
+  class HistoryStack {
+    constructor(initialState, limit = 60) {
+      this.limit = limit;
+      this.entries = [this.clone(initialState)];
+      this.index = 0;
+    }
+
+    clone(state) {
+      return {
+        ...state,
+        layers: Array.isArray(state.layers) ? JSON.parse(JSON.stringify(state.layers)) : [],
+        sourceCanvas: state.sourceCanvas || null
+      };
+    }
+
+    current() {
+      return this.clone(this.entries[this.index]);
+    }
+
+    push(nextState) {
+      const truncated = this.entries.slice(0, this.index + 1);
+      truncated.push(this.clone(nextState));
+      if (truncated.length > this.limit) {
+        truncated.shift();
+      }
+      this.entries = truncated;
+      this.index = this.entries.length - 1;
+    }
+
+    canUndo() {
+      return this.index > 0;
+    }
+
+    canRedo() {
+      return this.index < this.entries.length - 1;
+    }
+
+    undo() {
+      if (!this.canUndo()) return null;
+      this.index -= 1;
+      return this.current();
+    }
+
+    redo() {
+      if (!this.canRedo()) return null;
+      this.index += 1;
+      return this.current();
+    }
+  }
+
+  // --- Pixel Destruction & Annotation Drawing ---
+
+  function applyPixelate(ctx, x, y, w, h, blockSize = 14) {
+    const safeBlock = Math.max(4, Math.min(48, Math.round(blockSize)));
+    const imgData = ctx.getImageData(x, y, w, h);
+    const data = imgData.data;
+
+    for (let by = 0; by < h; by += safeBlock) {
+      const bh = Math.min(safeBlock, h - by);
+      for (let bx = 0; bx < w; bx += safeBlock) {
+        const bw = Math.min(safeBlock, w - bx);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+        const count = bw * bh;
+
+        for (let py = 0; py < bh; py++) {
+          const rowStart = ((by + py) * w + bx) * 4;
+          for (let px = 0; px < bw; px++) {
+            const idx = rowStart + px * 4;
+            r += data[idx];
+            g += data[idx + 1];
+            b += data[idx + 2];
+            a += data[idx + 3];
+          }
+        }
+
+        const avgR = Math.round(r / count);
+        const avgG = Math.round(g / count);
+        const avgB = Math.round(b / count);
+        const avgA = Math.round(a / count);
+
+        for (let py = 0; py < bh; py++) {
+          const rowStart = ((by + py) * w + bx) * 4;
+          for (let px = 0; px < bw; px++) {
+            const idx = rowStart + px * 4;
+            data[idx] = avgR;
+            data[idx + 1] = avgG;
+            data[idx + 2] = avgB;
+            data[idx + 3] = avgA;
+          }
+        }
+      }
+    }
+    ctx.putImageData(imgData, x, y);
+  }
+
+  function applyCryptoNoise(ctx, x, y, w, h, cellSize = 4) {
+    const safeCell = Math.max(2, Math.min(16, Math.round(cellSize)));
+    const imgData = ctx.getImageData(x, y, w, h);
+    const data = imgData.data;
+
+    const cols = Math.ceil(w / safeCell);
+    const rows = Math.ceil(h / safeCell);
+    const totalCells = cols * rows;
+    const rand = new Uint8Array(totalCells * 3);
+
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      // Split into 65536-byte chunks per Web Crypto API spec limit
+      for (let offset = 0; offset < rand.length; offset += 65536) {
+        crypto.getRandomValues(rand.subarray(offset, Math.min(rand.length, offset + 65536)));
+      }
+    } else {
+      for (let i = 0; i < rand.length; i++) {
+        rand[i] = Math.floor(Math.random() * 256);
+      }
+    }
+
+    let cellIdx = 0;
+    for (let by = 0; by < h; by += safeCell) {
+      const bh = Math.min(safeCell, h - by);
+      for (let bx = 0; bx < w; bx += safeCell) {
+        const bw = Math.min(safeCell, w - bx);
+        const r = rand[cellIdx * 3];
+        const g = rand[cellIdx * 3 + 1];
+        const b = rand[cellIdx * 3 + 2];
+        cellIdx += 1;
+
+        for (let py = 0; py < bh; py++) {
+          const rowStart = ((by + py) * w + bx) * 4;
+          for (let px = 0; px < bw; px++) {
+            const idx = rowStart + px * 4;
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = b;
+            data[idx + 3] = 255;
+          }
+        }
+      }
+    }
+    ctx.putImageData(imgData, x, y);
+  }
+
+  function applyGaussianBlur(ctx, sourceCanvas, x, y, w, h, radius = 14) {
+    const r = Math.max(2, Math.min(40, Math.round(radius)));
+    const pad = r * 2;
+    const sx = Math.max(0, x - pad);
+    const sy = Math.max(0, y - pad);
+    const sw = Math.min(sourceCanvas.width - sx, w + pad * 2);
+    const sh = Math.min(sourceCanvas.height - sy, h + pad * 2);
+
+    const scratch = document.createElement('canvas');
+    scratch.width = sw;
+    scratch.height = sh;
+    const sctx = scratch.getContext('2d');
+    if (typeof sctx.filter === 'string') {
+      sctx.filter = `blur(${r}px)`;
+      // Draw slightly padded region to eliminate transparent border artifacts
+      sctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    } else {
+      const down = document.createElement('canvas');
+      down.width = Math.max(1, Math.round(sw / Math.max(4, r / 2)));
+      down.height = Math.max(1, Math.round(sh / Math.max(4, r / 2)));
+      const dctx = down.getContext('2d');
+      dctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, down.width, down.height);
+      sctx.imageSmoothingEnabled = true;
+      sctx.drawImage(down, 0, 0, down.width, down.height, 0, 0, sw, sh);
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.drawImage(scratch, x - sx, y - sy, w, h, x, y, w, h);
+    ctx.restore();
+  }
+
+  function drawHighlight(ctx, layer) {
+    const color = layer.color || '#38bdf8';
+    const stroke = layer.strokeWidth || 3;
+    ctx.save();
+    ctx.fillStyle = `${color}22`;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = stroke;
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(layer.x, layer.y, layer.width, layer.height, 6);
+    } else {
+      ctx.rect(layer.x, layer.y, layer.width, layer.height);
+    }
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawArrow(ctx, layer) {
+    const color = layer.color || '#f43f5e';
+    const stroke = layer.strokeWidth || 4;
+    const { x1, y1, x2, y2 } = layer;
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLen = Math.max(14, stroke * 3.6);
+    const shaftEndX = x2 - Math.cos(angle) * (headLen * 0.65);
+    const shaftEndY = y2 - Math.sin(angle) * (headLen * 0.65);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Subtle dark halo for readability on light screenshots
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.lineWidth = stroke + 3;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(shaftEndX, shaftEndY);
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = stroke;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(shaftEndX, shaftEndY);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawStepBadge(ctx, layer) {
+    const color = layer.color || '#6366f1';
+    const radius = layer.radius || 18;
+    const label = String(layer.step || 1);
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(layer.x, layer.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `700 ${Math.round(radius * 1.05)}px Inter, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, layer.x, layer.y + 1);
+    ctx.restore();
+  }
+
+  function applyWatermark(ctx, width, height, watermark) {
+    if (!watermark || !watermark.enabled || !watermark.text || !watermark.text.trim()) return;
+    const text = watermark.text.trim();
+    const alpha = Math.max(0.05, Math.min(0.65, Number(watermark.opacity ?? 0.22)));
+    const fontSize = Math.max(14, Math.min(48, Math.round(Math.min(width, height) * 0.036)));
+
+    ctx.save();
+    ctx.font = `600 ${fontSize}px "JetBrains Mono", Consolas, monospace`;
+    ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+    ctx.strokeStyle = `rgba(0, 0, 0, ${alpha * 0.65})`;
+    ctx.lineWidth = 2;
+
+    if (watermark.mode === 'corner') {
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      const x = width - 20;
+      const y = height - 16;
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+    } else {
+      ctx.translate(width / 2, height / 2);
+      ctx.rotate(-Math.PI / 6);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const stepX = Math.max(240, ctx.measureText(text).width + 90);
+      const stepY = fontSize * 4.2;
+      const span = Math.hypot(width, height);
+      for (let y = -span; y <= span; y += stepY) {
+        for (let x = -span; x <= span; x += stepX) {
+          ctx.strokeText(text, x, y);
+          ctx.fillText(text, x, y);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  function renderSanitizedImage(sourceCanvas, layers, watermark) {
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(sourceCanvas, 0, 0);
+
+    // 1. Destructive redactions first
+    for (const layer of layers) {
+      if (layer.hidden || !REDACTION_TYPES.has(layer.type)) continue;
+      const rect = clampRect(layer, w, h);
+      if (rect.width < 1 || rect.height < 1) continue;
+
+      if (layer.type === 'solid') {
+        ctx.fillStyle = layer.color || '#000000';
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      } else if (layer.type === 'pixelate') {
+        applyPixelate(ctx, rect.x, rect.y, rect.width, rect.height, layer.blockSize || 14);
+      } else if (layer.type === 'noise') {
+        applyCryptoNoise(ctx, rect.x, rect.y, rect.width, rect.height, layer.cellSize || 4);
+      } else if (layer.type === 'blur') {
+        applyGaussianBlur(ctx, out, rect.x, rect.y, rect.width, rect.height, layer.blurRadius || 14);
+      }
+    }
+
+    // 2. Annotations on top
+    for (const layer of layers) {
+      if (layer.hidden || REDACTION_TYPES.has(layer.type)) continue;
+      if (layer.type === 'highlight') drawHighlight(ctx, layer);
+      else if (layer.type === 'arrow') drawArrow(ctx, layer);
+      else if (layer.type === 'step') drawStepBadge(ctx, layer);
+    }
+
+    // 3. Optional watermark
+    applyWatermark(ctx, w, h, watermark);
+    return out;
+  }
+
+  function renderStudioFrame(imageCanvas, frame) {
+    if (!frame || !frame.enabled) return imageCanvas;
+
+    const pad = Math.max(0, Math.min(96, Number(frame.padding ?? 36)));
+    const radius = Math.max(0, Math.min(32, Number(frame.radius ?? 14)));
+    const headerH = frame.windowBar ? 34 : 0;
+    const innerW = imageCanvas.width;
+    const innerH = imageCanvas.height + headerH;
+    const totalW = innerW + pad * 2;
+    const totalH = innerH + pad * 2;
+
+    const out = document.createElement('canvas');
+    out.width = totalW;
+    out.height = totalH;
+    const ctx = out.getContext('2d');
+
+    const theme = STUDIO_BACKDROPS[frame.backdrop] || STUDIO_BACKDROPS.obsidian;
+    if (theme.stops) {
+      const grad = ctx.createLinearGradient(0, 0, totalW, totalH);
+      grad.addColorStop(0, theme.stops[0]);
+      grad.addColorStop(0.5, theme.stops[1]);
+      grad.addColorStop(1, theme.stops[2]);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, totalW, totalH);
+    }
+
+    // Window card container + shadow
+    ctx.save();
+    if (frame.shadow !== false) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+      ctx.shadowBlur = Math.max(20, pad * 0.8);
+      ctx.shadowOffsetY = Math.max(8, pad * 0.3);
+    }
+    ctx.fillStyle = '#0f131a';
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(pad, pad, innerW, innerH, radius);
+    } else {
+      ctx.rect(pad, pad, innerW, innerH);
+    }
+    ctx.fill();
+    ctx.restore();
+
+    // Clip contents to rounded frame
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(pad, pad, innerW, innerH, radius);
+    } else {
+      ctx.rect(pad, pad, innerW, innerH);
+    }
+    ctx.clip();
+
+    if (headerH > 0) {
+      ctx.fillStyle = '#181c24';
+      ctx.fillRect(pad, pad, innerW, headerH);
+      const dots = ['#ef4444', '#f59e0b', '#10b981'];
+      dots.forEach((c, idx) => {
+        ctx.fillStyle = c;
+        ctx.beginPath();
+        ctx.arc(pad + 18 + idx * 18, pad + headerH / 2, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = '500 11px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Sanitized with NullTrace', pad + innerW / 2, pad + headerH / 2);
+    }
+
+    ctx.drawImage(imageCanvas, pad, pad + headerH);
+    ctx.restore();
+
+    // Hairline border
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(pad + 0.5, pad + 0.5, innerW - 1, innerH - 1, radius);
+    } else {
+      ctx.rect(pad + 0.5, pad + 0.5, innerW - 1, innerH - 1);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    return out;
+  }
+
+  return {
+    REDACTION_TYPES,
+    STUDIO_BACKDROPS,
+    normalizeRect,
+    clampRect,
+    hitTestLayer,
+    getLayerHandles,
+    hitTestHandle,
+    applyHandleDrag,
+    remapLayersForCrop,
+    HistoryStack,
+    renderSanitizedImage,
+    renderStudioFrame
+  };
+});
