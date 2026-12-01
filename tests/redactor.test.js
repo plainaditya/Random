@@ -11,7 +11,9 @@ const {
   nudgeLayer,
   duplicateLayer,
   remapLayersForCrop,
-  HistoryStack
+  HistoryStack,
+  serializeRedactionTemplate,
+  applyRedactionTemplate
 } = require('../src/core/redactor');
 
 test('normalizes and clamps rectangles cleanly within image bounds', () => {
@@ -119,4 +121,54 @@ test('supports brush bounds, hit-testing, nudging, duplicating, and text callout
   assert.equal(cropped.length, 2);
   assert.equal(cropped[0].points[0].x, 10);
   assert.equal(cropped[1].x, 210);
+});
+
+test('supports ellipse avatar mask hit-testing, resize, and normalized redaction templates', () => {
+  const ellipse = {
+    id: 21,
+    type: 'ellipse',
+    mode: 'noise',
+    x: 100,
+    y: 50,
+    width: 100,
+    height: 100,
+    blockSize: 12,
+    blurRadius: 14,
+    color: '#000000'
+  };
+  const layers = [
+    ellipse,
+    { id: 22, type: 'solid', x: 50, y: 200, width: 200, height: 40, color: '#1e293b' },
+    {
+      id: 23,
+      type: 'brush',
+      mode: 'blur',
+      radius: 10,
+      points: [
+        { x: 500, y: 250 },
+        { x: 600, y: 300 }
+      ]
+    }
+  ];
+
+  assert.equal(hitTestLayer(layers, 150, 100)?.id, 21);
+  // Corner outside ellipse circumference should miss even though inside bounding box
+  assert.equal(hitTestLayer([ellipse], 103, 53), null);
+
+  const tpl = serializeRedactionTemplate(layers, 1000, 500);
+  assert.equal(tpl.version, 1);
+  assert.equal(tpl.items.length, 3);
+  assert.equal(tpl.items[0].x, 0.1);
+  assert.equal(tpl.items[0].width, 0.1);
+
+  const scaled = applyRedactionTemplate(tpl, 2000, 1000, 100);
+  assert.equal(scaled.length, 3);
+  assert.equal(scaled[0].id, 100);
+  assert.equal(scaled[0].type, 'ellipse');
+  assert.equal(scaled[0].x, 200);
+  assert.equal(scaled[0].y, 100);
+  assert.equal(scaled[0].width, 200);
+  assert.equal(scaled[0].height, 200);
+  assert.equal(scaled[2].points[0].x, 1000);
+  assert.equal(scaled[2].points[0].y, 500);
 });

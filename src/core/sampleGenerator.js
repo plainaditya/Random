@@ -180,6 +180,42 @@
     });
   }
 
+  function drawSyntheticQrMatrix(ctx, x, y, size) {
+    const modules = 25;
+    const cell = Math.floor(size / modules);
+    const total = cell * modules;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 8, y - 8, total + 16, total + 16);
+
+    function drawFinder(fx, fy) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(x + fx * cell, y + fy * cell, 7 * cell, 7 * cell);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x + (fx + 1) * cell, y + (fy + 1) * cell, 5 * cell, 5 * cell);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(x + (fx + 2) * cell, y + (fy + 2) * cell, 3 * cell, 3 * cell);
+    }
+
+    drawFinder(0, 0);
+    drawFinder(modules - 7, 0);
+    drawFinder(0, modules - 7);
+
+    // Deterministic data modules outside finder zones
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < modules; r++) {
+      for (let c = 0; c < modules; c++) {
+        const inTL = r < 8 && c < 8;
+        const inTR = r < 8 && c >= modules - 8;
+        const inBL = r >= modules - 8 && c < 8;
+        if (inTL || inTR || inBL) continue;
+        if (((r * 17 + c * 31 + r * c) % 5) < 2) {
+          ctx.fillRect(x + c * cell, y + r * cell, cell, cell);
+        }
+      }
+    }
+  }
+
   async function createDemoScreenshotSample() {
     const w = 1200;
     const h = 760;
@@ -263,15 +299,21 @@
     lines.forEach((line, idx) => {
       const ly = 368 + idx * 54;
       ctx.fillStyle = '#0d1117';
-      ctx.fillRect(56, ly - 24, 1088, 42);
+      ctx.fillRect(56, ly - 24, 900, 42);
       ctx.fillStyle = line.warn ? '#f87171' : '#38bdf8';
       ctx.font = '600 13px "JetBrains Mono", Consolas, monospace';
       ctx.fillText(line.k, 72, ly + 2);
 
       ctx.fillStyle = line.warn ? '#fde68a' : '#c9d1d9';
       ctx.font = '400 14px "JetBrains Mono", Consolas, monospace';
-      ctx.fillText(line.v, 290, ly + 2);
+      ctx.fillText(line.v, 285, ly + 2);
     });
+
+    // Synthetic 2FA Backup QR Code Matrix (detectable by autoDetect QR scanner)
+    drawSyntheticQrMatrix(ctx, 998, 360, 128);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 11px "JetBrains Mono", Consolas, monospace';
+    ctx.fillText('2FA_TOTP_SEED_QR', 998, 514);
 
     const rawPng = await canvasToUint8Array(canvas, 'image/png', 1);
     const taggedPng = injectPngTextChunks(rawPng, [
@@ -343,14 +385,183 @@
 
     const rawJpeg = await canvasToUint8Array(canvas, 'image/jpeg', 0.9);
     const exifPayload = buildSampleExifPayload();
-    const taggedJpeg = injectJpegApp1(rawJpeg, exifPayload);
+    const xmpString = 'http://ns.adobe.com/xap/1.0/\0<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"><xmp:CreatorTool>Studio Camera Sync v3.8</xmp:CreatorTool><dc:creator><rdf:Seq><rdf:li>Aditya Singh (Demo)</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>';
+    const xmpBytes = asciiEncoder.encode(xmpString);
+    let taggedJpeg = injectJpegApp1(rawJpeg, xmpBytes);
+    taggedJpeg = injectJpegApp1(taggedJpeg, exifPayload);
 
-    return { name: 'architectural-photo-gps.jpg', mime: 'image/jpeg', bytes: taggedJpeg };
+    // Append synthetic trailing payload past JPEG EOI (FF D9) to showcase EOF hidden payload detection
+    const trailingPayload = asciiEncoder.encode('PK\x03\x04_NULLTRACE_DEMO_TRAILING_EOF_PAYLOAD_TEST_48B_');
+    const withTrailing = new Uint8Array(taggedJpeg.length + trailingPayload.length);
+    withTrailing.set(taggedJpeg, 0);
+    withTrailing.set(trailingPayload, taggedJpeg.length);
+
+    return { name: 'architectural-photo-gps.jpg', mime: 'image/jpeg', bytes: withTrailing };
+  }
+
+  function createDemoSvgSample() {
+    const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Created with Figma / Vector Studio Pro v9.2 (Author: aditya@example.dev) -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 420 200" width="420" height="200" onload="fetch('https://tracker.example/beacon')">
+  <metadata>
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description rdf:about="" dc:creator="Aditya Internal Workstation" />
+    </rdf:RDF>
+  </metadata>
+  <script>console.warn('Demo XSS script tag inside untrusted SVG');</script>
+  <rect x="10" y="10" width="400" height="180" rx="16" fill="#0f172a" stroke="#38bdf8" stroke-width="2" inkscape:label="MainCard" />
+  <circle cx="80" cy="100" r="38" fill="#6366f1" />
+  <text x="145" y="92" fill="#f8fafc" font-family="Inter, sans-serif" font-size="18" font-weight="700">Sample Vector Asset</text>
+  <text x="145" y="122" fill="#94a3b8" font-family="monospace" font-size="12">Contains script, metadata &amp; tracker beacon</text>
+  <image href="https://tracker.example/pixel.png" width="1" height="1" />
+</svg>`;
+    return {
+      name: 'untrusted-icon-xss.svg',
+      mime: 'image/svg+xml',
+      bytes: asciiEncoder.encode(svg)
+    };
+  }
+
+  function createDemoPdfSample() {
+    const header = '%PDF-1.4\n';
+    const obj1 = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>\nendobj\n';
+    const obj2 = '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n';
+    const obj3 = '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R >>\nendobj\n';
+    const streamContent = 'BT /F1 14 Tf 36 140 Td (NullTrace Demo Confidential PDF) Tj ET';
+    const obj4 = `4 0 obj\n<< /Length ${streamContent.length} >>\nstream\n${streamContent}\nendstream\nendobj\n`;
+    const xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Word 2026 Enterprise"/></rdf:RDF></x:xmpmeta>';
+    const obj5 = `5 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`;
+    const obj6 = '6 0 obj\n<< /Author (Aditya Singh — Internal HR) /Creator (MacOS Quartz PDFContext) /Producer (Acrobat Pro 26) /Title (Q4 Payroll Summary) /CreationDate (D:20261130142209+05\'30\') >>\nendobj\n';
+
+    const parts = [header, obj1, obj2, obj3, obj4, obj5, obj6];
+    const offsets = [];
+    let cur = asciiEncoder.encode(header).length;
+    for (let i = 1; i < parts.length; i++) {
+      offsets.push(cur);
+      cur += asciiEncoder.encode(parts[i]).length;
+    }
+    const xrefStart = cur;
+    let xref = `xref\n0 7\n0000000000 65535 f \n`;
+    offsets.forEach((off) => {
+      xref += `${String(off).padStart(10, '0')} 00000 n \n`;
+    });
+    const trailer = `trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+    const pdfStr = parts.join('') + xref + trailer;
+
+    return {
+      name: 'payroll-draft-metadata.pdf',
+      mime: 'application/pdf',
+      bytes: asciiEncoder.encode(pdfStr)
+    };
+  }
+
+  function buildIsoBox(typeStr, payload) {
+    const out = new Uint8Array(8 + payload.length);
+    new DataView(out.buffer).setUint32(0, out.length, false);
+    out.set(asciiEncoder.encode(typeStr), 4);
+    out.set(payload, 8);
+    return out;
+  }
+
+  function concatUint8(list) {
+    let total = 0;
+    for (const item of list) total += item.length;
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const item of list) {
+      out.set(item, pos);
+      pos += item.length;
+    }
+    return out;
+  }
+
+  function createDemoMp4Sample() {
+    const ftyp = buildIsoBox('ftyp', asciiEncoder.encode('isom\x00\x00\x02\x00isommp41'));
+    // mvhd v0 with Mac epoch timestamp (Nov 2026 ~ 3878800000)
+    const mvhdPayload = new Uint8Array(100);
+    const mvhdView = new DataView(mvhdPayload.buffer);
+    mvhdView.setUint32(4, 3878800000, false);
+    mvhdView.setUint32(8, 3878800000, false);
+    mvhdView.setUint32(12, 1000, false);
+    mvhdView.setUint32(16, 5000, false);
+    const mvhd = buildIsoBox('mvhd', mvhdPayload);
+
+    function qtTextAtom(codeBytes, str) {
+      const strBytes = asciiEncoder.encode(str);
+      const payload = new Uint8Array(4 + strBytes.length);
+      new DataView(payload.buffer).setUint16(0, strBytes.length, false);
+      payload.set(strBytes, 4);
+      const out = new Uint8Array(8 + payload.length);
+      new DataView(out.buffer).setUint32(0, out.length, false);
+      out.set(codeBytes, 4);
+      out.set(payload, 8);
+      return out;
+    }
+
+    const xyz = qtTextAtom(new Uint8Array([0xa9, 0x78, 0x79, 0x7a]), '+28.6139+077.2090/');
+    const art = qtTextAtom(new Uint8Array([0xa9, 0x41, 0x52, 0x54]), 'Mobile Screen Recorder');
+    const too = qtTextAtom(new Uint8Array([0xa9, 0x74, 0x6f, 0x6f]), 'QuickTime Studio 16.2');
+    const udta = buildIsoBox('udta', concatUint8([xyz, art, too]));
+    const moov = buildIsoBox('moov', concatUint8([mvhd, udta]));
+    const mdat = buildIsoBox('mdat', new Uint8Array(64));
+
+    return {
+      name: 'screen-recording-gps.mp4',
+      mime: 'video/mp4',
+      bytes: concatUint8([ftyp, moov, mdat])
+    };
+  }
+
+  function createDemoWavSample() {
+    function subChunk(id, data) {
+      const pad = data.length & 1;
+      const out = new Uint8Array(8 + data.length + pad);
+      out.set(asciiEncoder.encode(id), 0);
+      new DataView(out.buffer).setUint32(4, data.length, true);
+      out.set(data, 8);
+      return out;
+    }
+
+    const fmtData = new Uint8Array(16);
+    const fv = new DataView(fmtData.buffer);
+    fv.setUint16(0, 1, true); // PCM
+    fv.setUint16(2, 1, true); // Mono
+    fv.setUint32(4, 8000, true);
+    fv.setUint32(8, 16000, true);
+    fv.setUint16(12, 2, true);
+    fv.setUint16(14, 16, true);
+    const fmt = subChunk('fmt ', fmtData);
+    const dataChunk = subChunk('data', new Uint8Array(128));
+
+    const infoItems = concatUint8([
+      subChunk('IART', asciiEncoder.encode('Aditya Voice Memo\0')),
+      subChunk('ISFT', asciiEncoder.encode('Audacity 3.6.4\0')),
+      subChunk('ITCH', asciiEncoder.encode('Workstation-DEV-04\0'))
+    ]);
+    const listPayload = concatUint8([asciiEncoder.encode('INFO'), infoItems]);
+    const listChunk = subChunk('LIST', listPayload);
+
+    const body = concatUint8([fmt, dataChunk, listChunk]);
+    const out = new Uint8Array(12 + body.length);
+    out.set(asciiEncoder.encode('RIFF'), 0);
+    new DataView(out.buffer).setUint32(4, 4 + body.length, true);
+    out.set(asciiEncoder.encode('WAVE'), 8);
+    out.set(body, 12);
+
+    return {
+      name: 'voice-memo-leak.wav',
+      mime: 'audio/wav',
+      bytes: out
+    };
   }
 
   return {
     buildSampleExifPayload,
     createDemoScreenshotSample,
-    createDemoGpsPhotoSample
+    createDemoGpsPhotoSample,
+    createDemoSvgSample,
+    createDemoPdfSample,
+    createDemoMp4Sample,
+    createDemoWavSample
   };
 });

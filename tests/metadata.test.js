@@ -250,3 +250,25 @@ test('populates binary byteMap segments, rawXmp, and SHA-256 fingerprint', async
   assert.equal(hash.length, 64);
   assert.match(hash, /^[0-9a-f]{64}$/);
 });
+
+test('detects and strips trailing EOF payload bytes appended after JPEG EOI and PNG IEND', () => {
+  const secretPayload = new TextEncoder().encode('HIDDEN_STEG_PAYLOAD_42_SECRET_DATA');
+  const jpegWithTrailer = concatBytes([makeMinimalJpeg(640, 480), secretPayload]);
+  const jBefore = inspectImageMetadata(jpegWithTrailer);
+  assert.equal(jBefore.trailingBytes, secretPayload.length);
+  assert.ok(jBefore.tags.some((t) => t.category === 'Hidden Payload' && t.risk === 'high'));
+  assert.ok(jBefore.byteMap.some((s) => s.label === 'Trailing EOF' && s.kind === 'privacy'));
+
+  const jScrub = scrubImageMetadata(jpegWithTrailer);
+  assert.equal(jScrub.reportAfter.trailingBytes, 0);
+  assert.equal(jScrub.reportAfter.tags.length, 0);
+  assert.equal(jScrub.bytes.length, jpegWithTrailer.length - secretPayload.length);
+
+  const pngWithTrailer = concatBytes([makeMinimalPng(640, 480), secretPayload]);
+  const pBefore = inspectImageMetadata(pngWithTrailer);
+  assert.equal(pBefore.trailingBytes, secretPayload.length);
+  assert.ok(pBefore.tags.some((t) => t.category === 'Hidden Payload'));
+
+  const pScrub = scrubImageMetadata(pngWithTrailer, { preserveColorProfile: true });
+  assert.equal(pScrub.reportAfter.trailingBytes, 0);
+});

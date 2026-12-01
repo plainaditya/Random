@@ -8,7 +8,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const REDACTION_TYPES = new Set(['solid', 'pixelate', 'noise', 'blur', 'brush']);
+  const REDACTION_TYPES = new Set(['solid', 'pixelate', 'noise', 'blur', 'brush', 'ellipse']);
 
   const STUDIO_BACKDROPS = {
     obsidian: {
@@ -142,6 +142,16 @@
           py >= box.y - tolerance &&
           py <= box.y + box.height + tolerance
         ) {
+          return layer;
+        }
+      } else if (layer.type === 'ellipse') {
+        const rx = Math.max(1, layer.width / 2) + tolerance;
+        const ry = Math.max(1, layer.height / 2) + tolerance;
+        const cx = layer.x + layer.width / 2;
+        const cy = layer.y + layer.height / 2;
+        const nx = (px - cx) / rx;
+        const ny = (py - cy) / ry;
+        if (nx * nx + ny * ny <= 1) {
           return layer;
         }
       } else {
@@ -583,23 +593,16 @@
     }
   }
 
-  function applyBrushRedaction(ctx, outCanvas, layer) {
-    const pts = layer.points || [];
-    if (pts.length === 0) return;
-    const radius = Math.max(4, Math.min(80, layer.radius || 18));
-    const mode = layer.mode || 'pixelate';
-
+  function applyMaskedRedaction(ctx, outCanvas, bounds, mode, layer, drawMaskFn) {
+    if (bounds.width < 2 || bounds.height < 2) return;
     if (mode === 'solid') {
       ctx.save();
       ctx.fillStyle = layer.color || '#000000';
       ctx.strokeStyle = layer.color || '#000000';
-      drawBrushPath(ctx, pts, radius);
+      drawMaskFn(ctx, 0, 0);
       ctx.restore();
       return;
     }
-
-    const bounds = clampRect(getBrushBounds(layer), outCanvas.width, outCanvas.height);
-    if (bounds.width < 2 || bounds.height < 2) return;
 
     const patch = document.createElement('canvas');
     patch.width = bounds.width;
@@ -615,16 +618,97 @@
       applyGaussianBlur(pctx, patch, 0, 0, bounds.width, bounds.height, layer.blurRadius || 16);
     }
 
-    // Mask destroyed patch to brush stroke
-    const localPts = pts.map((p) => ({ x: p.x - bounds.x, y: p.y - bounds.y }));
     pctx.save();
     pctx.globalCompositeOperation = 'destination-in';
     pctx.fillStyle = '#ffffff';
     pctx.strokeStyle = '#ffffff';
-    drawBrushPath(pctx, localPts, radius);
+    drawMaskFn(pctx, bounds.x, bounds.y);
     pctx.restore();
 
     ctx.drawImage(patch, bounds.x, bounds.y);
+  }
+
+  function applyBrushRedaction(ctx, outCanvas, layer) {
+    const pts = layer.points || [];
+    if (pts.length === 0) return;
+    const radius = Math.max(4, Math.min(80, layer.radius || 18));
+    const bounds = clampRect(getBrushBounds(layer), outCanvas.width, outCanvas.height);
+    applyMaskedRedaction(ctx, outCanvas, bounds, layer.mode || 'pixelate', layer, (targetCtx, ox, oy) => {
+      const localPts = ox === 0 && oy === 0 ? pts : pts.map((p) => ({ x: p.x - ox, y: p.y - oy }));
+      drawBrushPath(targetCtx, localPts, radius);
+    });
+  }
+
+  function applyEllipseRedaction(ctx, outCanvas, layer) {
+    const bounds = clampRect(layer, outCanvas.width, outCanvas.height);
+    applyMaskedRedaction(ctx, outCanvas, bounds, layer.mode || 'pixelate', layer, (targetCtx, ox, oy) => {
+      const rx = bounds.width / 2;
+      const ry = bounds.height / 2;
+      targetCtx.beginPath();
+      targetCtx.ellipse(bounds.x - ox + rx, bounds.y - oy + ry, rx, ry, 0, 0, Math.PI * 2);
+      targetCtx.fill();
+    });
+  }
+
+  function serializeRedactionTemplate(layers, width, height) {
+    if (!width || !height) return { version: 1, items: [] };
+    const items = [];
+    for (const l of layers || []) {
+      if (l.type === 'brush') {
+        items.push({
+          ...l,
+          points: (l.points || []).map((p) => ({ x: Number((p.x / width).toFixed(4)), y: Number((p.y / height).toFixed(4)) }))
+        });
+      } else if (l.type === 'arrow') {
+        items.push({
+          ...l,
+          x1: Number((l.x1 / width).toFixed(4)),
+          y1: Number((l.y1 / height).toFixed(4)),
+          x2: Number((l.x2 / width).toFixed(4)),
+          y2: Number((l.y2 / height).toFixed(4))
+        });
+      } else if (l.type === 'step' || l.type === 'text') {
+        items.push({
+          ...l,
+          x: Number((l.x / width).toFixed(4)),
+          y: Number((l.y / height).toFixed(4))
+        });
+      } else {
+        items.push({
+          ...l,
+          x: Number((l.x / width).toFixed(4)),
+          y: Number((l.y / height).toFixed(4)),
+          width: Number((l.width / width).toFixed(4)),
+          height: Number((l.height / height).toFixed(4))
+        });
+      }
+    }
+    return { version: 1, sourceWidth: width, sourceHeight: height, items };
+  }
+
+  function applyRedactionTemplate(template, width, height, startId = 1) {
+    if (!template || !Array.isArray(template.items) || !width || !height) return [];
+    let id = startId;
+    return template.items.map((item) => {
+      const next = { ...item, id: id++ };
+      if (next.type === 'brush') {
+        next.points = (next.points || []).map((p) => ({ x: Math.round(p.x * width), y: Math.round(p.y * height) }));
+      } else if (next.type === 'arrow') {
+        next.x1 = Math.round(next.x1 * width);
+        next.y1 = Math.round(next.y1 * height);
+        next.x2 = Math.round(next.x2 * width);
+        next.y2 = Math.round(next.y2 * height);
+      } else if (next.type === 'step' || next.type === 'text') {
+        next.x = Math.round(next.x * width);
+        next.y = Math.round(next.y * height);
+      } else {
+        next.x = Math.round(next.x * width);
+        next.y = Math.round(next.y * height);
+        next.width = Math.max(8, Math.round(next.width * width));
+        next.height = Math.max(8, Math.round(next.height * height));
+      }
+      return next;
+    });
   }
 
   function drawTextCallout(ctx, layer) {
@@ -746,6 +830,10 @@
       if (layer.hidden || !REDACTION_TYPES.has(layer.type)) continue;
       if (layer.type === 'brush') {
         applyBrushRedaction(ctx, out, layer);
+        continue;
+      }
+      if (layer.type === 'ellipse') {
+        applyEllipseRedaction(ctx, out, layer);
         continue;
       }
       const rect = clampRect(layer, w, h);
@@ -881,6 +969,8 @@
     duplicateLayer,
     remapLayersForCrop,
     HistoryStack,
+    serializeRedactionTemplate,
+    applyRedactionTemplate,
     renderSanitizedImage,
     renderPixelDiffCanvas,
     renderStudioFrame

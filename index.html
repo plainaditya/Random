@@ -29,7 +29,10 @@
       <div class="header-center">
         <div class="mode-switch" role="tablist" aria-label="Workspace mode">
           <button id="mode-editor-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">
-            Redact &amp; Annotate
+            Redact Studio
+          </button>
+          <button id="mode-vault-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
+            Doc &amp; Media Vault
           </button>
           <button id="mode-batch-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
             Batch Scrub <span id="batch-count-badge" class="badge-count">0</span>
@@ -39,7 +42,10 @@
 
       <div class="header-right">
         <div id="header-status-pill" class="status-pill clean hidden"></div>
-        <button id="btn-compare" class="icon-btn" type="button" title="Before / After Compare (Spacebar hold or toggle)" disabled>
+        <button id="btn-cmd-palette" class="icon-btn" type="button" title="Command Palette (Ctrl+K)">
+          <span data-icon="command"></span>
+        </button>
+        <button id="btn-compare" class="icon-btn" type="button" title="Before / After Compare" disabled>
           <span data-icon="compare"></span>
           <span class="btn-label">Compare</span>
         </button>
@@ -92,6 +98,10 @@
             <span data-icon="brush"></span>
             <span class="tool-shortcut">F</span>
           </button>
+          <button class="tool-btn" data-tool="ellipse" type="button" title="Ellipse / Face Avatar Mask (O)">
+            <span data-icon="ellipse"></span>
+            <span class="tool-shortcut">O</span>
+          </button>
           <button class="tool-btn" data-tool="blur" type="button" title="Gaussian Blur (G)">
             <span data-icon="blur"></span>
             <span class="tool-shortcut">G</span>
@@ -122,6 +132,9 @@
 
           <div class="tool-divider"></div>
 
+          <button id="btn-auto-scan" class="tool-btn" type="button" title="Auto-Scan Screenshot for QR Codes &amp; Secret Lines">
+            <span data-icon="scan"></span>
+          </button>
           <button id="btn-zoom-in" class="tool-btn" type="button" title="Zoom In (+)">
             <span data-icon="zoomIn"></span>
           </button>
@@ -135,6 +148,7 @@
 
         <!-- Center Stage -->
         <div class="viewport-column">
+          <div id="doc-tabs-bar" class="doc-tabs-bar hidden"></div>
           <div id="viewport-stage" class="viewport-stage">
             <!-- Empty Drop & Paste Vault -->
             <div id="empty-vault" class="empty-vault">
@@ -220,6 +234,7 @@
             <div id="compare-mode-bar" class="crop-bar hidden">
               <button id="btn-compare-curtain" class="seg-btn active" type="button" style="padding:4px 10px;">Curtain Split</button>
               <button id="btn-compare-diff" class="seg-btn" type="button" style="padding:4px 10px;">Pixel Diff Heatmap</button>
+              <button id="btn-compare-steg" class="seg-btn" type="button" style="padding:4px 10px;">LSB Steg Plane</button>
               <span id="compare-diff-stat" class="mono hidden" style="font-size:11px;color:#34d399;padding:0 6px;"></span>
             </div>
 
@@ -286,8 +301,9 @@
                     <span id="gps-coords-short" class="mono"></span>
                   </div>
                   <svg id="gps-world-svg" viewBox="0 0 360 180" class="gps-svg" aria-label="Offline GPS Coordinate Plot"></svg>
+                  <div id="gps-nearest-city" class="mono" style="font-size:11px;color:#fca5a5;"></div>
                   <div style="font-size:11px;color:var(--text-secondary);">
-                    Plotted 100% offline. Anyone with these raw coordinates can locate where the photo was taken.
+                    Plotted 100% offline with built-in world gazetteer. Raw coordinates reveal capture location.
                   </div>
                 </div>
                 <div id="forensics-actions" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
@@ -295,9 +311,42 @@
                     <span data-icon="shield"></span>
                     <span>Scrub Metadata Losslessly &amp; Download</span>
                   </button>
+                  <button id="btn-send-to-vault" class="secondary-btn" type="button">
+                    <span data-icon="hex"></span>
+                    <span>Inspect Raw Hex in Doc &amp; Media Vault</span>
+                  </button>
                   <div id="lossless-proof-note" class="security-note safe hidden"></div>
                 </div>
                 <div id="forensics-tags-list" class="meta-list"></div>
+              </div>
+
+              <div id="scan-candidates-card" class="panel-card hidden" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Auto-Scan Detections (<span id="scan-count">0</span>)</span>
+                  <div style="display:flex;gap:6px;">
+                    <button id="btn-accept-all-scans" class="link-btn" type="button">Redact All</button>
+                    <button id="btn-dismiss-scans" class="link-btn" style="color:var(--text-muted);" type="button">Dismiss</button>
+                  </div>
+                </div>
+                <div id="scan-candidates-list" class="layers-list"></div>
+              </div>
+
+              <div id="steg-analysis-card" class="panel-card hidden" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Steganography &amp; Entropy Lab</span>
+                  <span id="steg-verdict-badge" class="mono">—</span>
+                </div>
+                <div id="steg-metrics-grid" class="steg-grid"></div>
+                <div class="control-row">
+                  <span class="control-label">LSB Bit-Plane Overlay</span>
+                  <div class="segmented" id="steg-plane-segmented" style="grid-template-columns:repeat(5,1fr);">
+                    <button class="seg-btn active" data-steg-plane="off" type="button">Off</button>
+                    <button class="seg-btn" data-steg-plane="all" type="button">RGB</button>
+                    <button class="seg-btn" data-steg-plane="r" type="button">R</button>
+                    <button class="seg-btn" data-steg-plane="g" type="button">G</button>
+                    <button class="seg-btn" data-steg-plane="b" type="button">B</button>
+                  </div>
+                </div>
               </div>
 
               <div class="panel-card" style="margin-top:12px;">
@@ -346,7 +395,7 @@
                 </div>
 
                 <div id="ctrl-brush-mode" class="control-row hidden">
-                  <span class="control-label">Brush Mode</span>
+                  <span class="control-label">Mask Fill Mode</span>
                   <div class="segmented" id="brush-mode-segmented" style="grid-template-columns:repeat(4,1fr);">
                     <button class="seg-btn active" data-brush-mode="pixelate" type="button">Pixel</button>
                     <button class="seg-btn" data-brush-mode="solid" type="button">Solid</button>
@@ -443,6 +492,25 @@
                   </div>
                 </div>
               </div>
+
+              <div class="panel-card" style="margin-top:12px;">
+                <div class="panel-title">
+                  <span>Reusable Box Templates</span>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <button id="btn-save-template" class="secondary-btn" type="button">
+                    <span data-icon="template"></span>
+                    <span>Export Layout</span>
+                  </button>
+                  <button id="btn-load-template" class="secondary-btn" type="button">
+                    <span data-icon="upload"></span>
+                    <span>Apply Layout</span>
+                  </button>
+                </div>
+                <span style="font-size:11px;color:var(--text-muted);">
+                  Saves normalized redaction coordinates so repeating dashboards redact automatically.
+                </span>
+              </div>
             </div>
 
             <!-- Tab 3: Export & Verification -->
@@ -528,6 +596,14 @@
                     <span data-icon="certificate"></span>
                     <span>Download Audit Certificate (.json)</span>
                   </button>
+                  <button id="btn-export-html" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="doc"></span>
+                    <span>Download Forensic Report (.html)</span>
+                  </button>
+                  <button id="btn-export-md" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="copy"></span>
+                    <span>Copy Markdown Audit Summary</span>
+                  </button>
                 </div>
                 <div id="export-verify-box" class="security-note safe hidden"></div>
               </div>
@@ -536,14 +612,127 @@
         </aside>
       </section>
 
+      <!-- Doc & Media Forensics + Hex Vault View -->
+      <section id="view-vault" class="batch-view hidden">
+        <div class="batch-container" style="max-width:1220px;">
+          <div id="vault-empty-card" class="empty-vault" style="margin:24px auto;">
+            <div class="vault-badge">
+              <span data-icon="hex" style="width:14px;height:14px;display:inline-flex;"></span>
+              <span>Binary Hex &amp; Multi-Format Forensic Vault</span>
+            </div>
+            <h1>Inspect &amp; Scrub PDF, SVG, MP4, Audio &amp; Raw Hex</h1>
+            <p>
+              Strip PDF <span class="mono">/Author</span> &amp; XMP streams without breaking xref tables, neutralize XSS scripts &amp; trackers inside SVGs, scrub GPS from MP4/MOV video boxes, or inspect raw binary offsets.
+            </p>
+            <div id="vault-dropzone" class="batch-dropzone" style="margin-bottom:18px;">
+              <button id="btn-vault-open" class="primary-btn" type="button" style="margin-bottom:8px;">
+                <span data-icon="upload"></span>
+                <span>Open PDF, SVG, MP4, WAV, MP3, or Image</span>
+              </button>
+              <div style="font-size:12px;color:var(--text-secondary);">Or drag and drop any supported file right here</div>
+            </div>
+            <div class="vault-samples">
+              <div class="vault-samples-label">Load Built-In Multi-Format Samples</div>
+              <div class="vault-demo-grid">
+                <button id="btn-vault-demo-svg" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>Untrusted SVG</span><span class="sample-tag">XSS + Beacon</span></div>
+                  <div class="sample-card-desc">Script tag, onload handler, RDF &amp; tracker URL.</div>
+                </button>
+                <button id="btn-vault-demo-pdf" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>Payroll PDF</span><span class="sample-tag">/Info + XMP</span></div>
+                  <div class="sample-card-desc">Author, Creator, CreationDate &amp; XMP metadata.</div>
+                </button>
+                <button id="btn-vault-demo-mp4" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>MP4 Video</span><span class="sample-tag">ISO-BMFF + GPS</span></div>
+                  <div class="sample-card-desc">QuickTime ©xyz GPS coords, Artist &amp; timestamps.</div>
+                </button>
+                <button id="btn-vault-demo-wav" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>WAV Audio</span><span class="sample-tag">RIFF LIST/INFO</span></div>
+                  <div class="sample-card-desc">Embedded Artist, Workstation &amp; Software tags.</div>
+                </button>
+                <button id="btn-vault-demo-jpg" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>JPEG + EOF</span><span class="sample-tag">EXIF + Trailing</span></div>
+                  <div class="sample-card-desc">GPS EXIF, XMP &amp; 48B appended past EOI marker.</div>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="vault-inspector-grid" class="vault-grid hidden">
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="panel-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+                  <div>
+                    <div id="vault-file-title" style="font-size:16px;font-weight:700;">—</div>
+                    <div id="vault-file-meta" class="mono" style="font-size:11.5px;color:var(--text-secondary);">—</div>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <span id="vault-risk-pill" class="status-pill clean">Clean</span>
+                    <button id="btn-vault-open-new" class="secondary-btn" type="button">Load Another</button>
+                    <button id="btn-vault-scrub" class="primary-btn" type="button">Scrub Binary Metadata</button>
+                    <button id="btn-vault-download-clean" class="secondary-btn" type="button" disabled>Download Clean</button>
+                  </div>
+                </div>
+                <div class="hash-chip">
+                  <span style="color:var(--text-muted);">SHA-256</span>
+                  <span id="vault-sha256" class="mono" style="max-width:none;">—</span>
+                </div>
+                <div id="vault-scrub-proof" class="security-note safe hidden"></div>
+              </div>
+
+              <div id="vault-byte-map-card" class="panel-card hidden">
+                <div class="panel-title">
+                  <span>Interactive Binary File Map (Click Segment to Jump in Hex View)</span>
+                </div>
+                <div id="vault-byte-map" class="byte-map-bar" style="height:24px;border-radius:8px;"></div>
+              </div>
+
+              <div id="vault-gps-card" class="gps-card hidden">
+                <div class="panel-title">
+                  <span style="color:#f87171;">GPS Coordinates Detected</span>
+                  <span id="vault-gps-text" class="mono"></span>
+                </div>
+                <svg id="vault-gps-svg" viewBox="0 0 360 180" class="gps-svg"></svg>
+              </div>
+
+              <div class="panel-card">
+                <div class="panel-title"><span>Privacy &amp; Security Findings</span></div>
+                <div id="vault-findings-list" class="meta-list" style="max-height:380px;"></div>
+              </div>
+            </div>
+
+            <div class="panel-card" style="min-height:480px;">
+              <div class="panel-title">
+                <span>Live Binary Hex &amp; ASCII Inspector</span>
+                <span id="vault-hex-range" class="mono">0x000000</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input id="input-hex-search" class="text-input" style="flex:1;min-width:150px;" type="text" placeholder="Search ASCII (e.g. Exif, Author) or hex (FF E1)..." />
+                <button id="btn-hex-search" class="secondary-btn" type="button">Find</button>
+                <button id="btn-hex-prev" class="secondary-btn" type="button">◀ Prev</button>
+                <button id="btn-hex-next" class="secondary-btn" type="button">Next ▶</button>
+              </div>
+              <div class="hex-table-wrap">
+                <table class="hex-table">
+                  <thead>
+                    <tr><th>Offset</th><th>Hex Bytes (16 / row)</th><th>ASCII</th></tr>
+                  </thead>
+                  <tbody id="vault-hex-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Batch Metadata Scrub View -->
       <section id="view-batch" class="batch-view hidden">
         <div class="batch-container">
           <div class="batch-hero">
             <div>
-              <h2>Batch Lossless Metadata Scrubber</h2>
+              <h2>Multi-Format Batch Privacy Scrubber</h2>
               <p>
-                Strips JPEG EXIF/GPS/XMP/IPTC, PNG text/eXIf/tIME chunks, and WebP metadata without re-compressing pixels.
+                Strips metadata across JPEG, PNG, WebP, SVG (XSS/Trackers), PDF (/Info + XMP), MP4/MOV, WAV, and MP3 client-side.
               </p>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -627,7 +816,7 @@
           </div>
 
           <div id="batch-dropzone" class="batch-dropzone">
-            <div style="font-weight:600;margin-bottom:4px;">Drop JPEG, PNG, or WebP files here</div>
+            <div style="font-weight:600;margin-bottom:4px;">Drop JPEG, PNG, WebP, SVG, PDF, MP4, WAV, or MP3 files here</div>
             <div style="font-size:12px;color:var(--text-secondary);">Everything runs in your browser memory — nothing leaves your device.</div>
           </div>
 
@@ -651,17 +840,27 @@
         <div class="shortcut-row"><span>Solid Blackout</span><kbd>B</kbd></div>
         <div class="shortcut-row"><span>Crypto Noise</span><kbd>N</kbd></div>
         <div class="shortcut-row"><span>Freehand Brush</span><kbd>F</kbd></div>
+        <div class="shortcut-row"><span>Ellipse Avatar Mask</span><kbd>O</kbd></div>
         <div class="shortcut-row"><span>Gaussian Blur</span><kbd>G</kbd></div>
         <div class="shortcut-row"><span>Highlight Box</span><kbd>H</kbd></div>
         <div class="shortcut-row"><span>Callout Arrow</span><kbd>A</kbd></div>
         <div class="shortcut-row"><span>Text Callout</span><kbd>T</kbd></div>
         <div class="shortcut-row"><span>Step Badge</span><kbd>S</kbd></div>
         <div class="shortcut-row"><span>Crop Image</span><kbd>C</kbd></div>
+        <div class="shortcut-row"><span>Command Palette</span><kbd>Ctrl+K</kbd></div>
         <div class="shortcut-row"><span>Duplicate Layer</span><kbd>Ctrl+D</kbd></div>
         <div class="shortcut-row"><span>Nudge Layer</span><kbd>Arrows</kbd></div>
         <div class="shortcut-row"><span>Undo / Redo</span><kbd>Ctrl+Z/Y</kbd></div>
         <div class="shortcut-row"><span>Panic Wipe</span><kbd>Shift+Esc</kbd></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal -->
+  <div id="palette-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="modal-card palette-card">
+      <input id="palette-input" class="palette-search" type="text" placeholder="Type a command, tool, sample, or format (e.g. snap, steg, pdf, wipe)..." />
+      <div id="palette-list" class="palette-list"></div>
     </div>
   </div>
 
@@ -679,15 +878,27 @@
   <div id="toast-container" class="toast-container"></div>
 
   <input id="file-input-single" type="file" accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
-  <input id="file-input-batch" type="file" multiple accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
+  <input id="file-input-batch" type="file" multiple accept="image/*,.svg,.pdf,.mp4,.mov,.m4a,.wav,.mp3" class="hidden" />
+  <input id="file-input-vault" type="file" accept="image/*,.svg,.pdf,.mp4,.mov,.m4a,.wav,.mp3" class="hidden" />
+  <input id="file-input-template" type="file" accept=".json,application/json" class="hidden" />
 
   <script defer src="src/core/crc32.js"></script>
   <script defer src="src/core/zip.js"></script>
   <script defer src="src/core/metadata.js"></script>
+  <script defer src="src/core/mediaForensics.js"></script>
+  <script defer src="src/core/pdfForensics.js"></script>
+  <script defer src="src/core/svgSanitizer.js"></script>
+  <script defer src="src/core/stegAnalyzer.js"></script>
   <script defer src="src/core/smartSnap.js"></script>
+  <script defer src="src/core/autoDetect.js"></script>
+  <script defer src="src/core/hexInspector.js"></script>
+  <script defer src="src/core/geoGazetteer.js"></script>
+  <script defer src="src/core/reportGenerator.js"></script>
   <script defer src="src/core/redactor.js"></script>
   <script defer src="src/core/sampleGenerator.js"></script>
   <script defer src="src/ui/icons.js"></script>
+  <script defer src="src/ui/commandPalette.js"></script>
+  <script defer src="src/ui/vaultView.js"></script>
   <script defer src="src/ui/app.js"></script>
   <script defer src="src/ui/main.js"></script>
 </body>

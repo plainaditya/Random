@@ -539,7 +539,22 @@
       }
     }
 
-    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, rawSegments: segments };
+    const lastSeg = segments[segments.length - 1];
+    const trailingBytes = lastSeg && lastSeg.marker === 0xd9 ? Math.max(0, bytes.length - lastSeg.end) : 0;
+    if (trailingBytes > 0) {
+      metadataByteCount += trailingBytes;
+      foundSegments.push({ type: 'Trailing EOF Payload', bytes: trailingBytes });
+      byteMap.push({ label: 'Trailing EOF', kind: 'privacy', start: lastSeg.end, end: bytes.length, bytes: trailingBytes });
+      tags.push({
+        source: 'EOF',
+        category: 'Hidden Payload',
+        key: 'Trailing Data After EOI',
+        value: `${trailingBytes} suspicious bytes appended after JPEG EOI (0xFFD9)`,
+        risk: 'high'
+      });
+    }
+
+    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, trailingBytes, rawSegments: segments };
   }
 
   function scanPngChunks(bytes) {
@@ -658,7 +673,22 @@
       }
     }
 
-    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, rawChunks: chunks };
+    const lastChunk = chunks[chunks.length - 1];
+    const trailingBytes = lastChunk && lastChunk.type === 'IEND' ? Math.max(0, bytes.length - lastChunk.end) : 0;
+    if (trailingBytes > 0) {
+      metadataByteCount += trailingBytes;
+      foundSegments.push({ type: 'Trailing EOF Payload', bytes: trailingBytes });
+      byteMap.push({ label: 'Trailing EOF', kind: 'privacy', start: lastChunk.end, end: bytes.length, bytes: trailingBytes });
+      tags.push({
+        source: 'EOF',
+        category: 'Hidden Payload',
+        key: 'Trailing Data After IEND',
+        value: `${trailingBytes} suspicious bytes appended after PNG IEND chunk`,
+        risk: 'high'
+      });
+    }
+
+    return { width, height, orientation, gpsCoordinates, metadataByteCount, tags, segments: foundSegments, byteMap, rawXmp, trailingBytes, rawChunks: chunks };
   }
 
   function scanWebpChunks(bytes) {
@@ -776,7 +806,8 @@
       tags: details.tags,
       segments: details.segments,
       byteMap: details.byteMap || [],
-      rawXmp: details.rawXmp || ''
+      rawXmp: details.rawXmp || '',
+      trailingBytes: details.trailingBytes || 0
     };
   }
 
