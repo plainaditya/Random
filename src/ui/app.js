@@ -25,9 +25,18 @@
     renderStudioFrame,
     findSmartSnapRect,
     detectQrFinderCandidates,
+    detectBarcodeCandidates,
     scanTextRowCandidates,
+    detectOfflineFaces,
+    loadPrefs,
+    savePrefs,
+    resolveTheme,
+    createForensicWorkerClient,
     inspectImageMetadata,
     scrubImageMetadata,
+    detectHeifFamilyFormat,
+    inspectHeicMetadata,
+    scrubHeicMetadata,
     inspectMediaMetadata,
     scrubMediaMetadata,
     detectMediaFormat,
@@ -37,26 +46,55 @@
     inspectSvgMetadata,
     scrubSvgMetadata,
     isSvgBytes,
+    isZipBytes,
+    inspectZipOrOffice,
+    scrubZipOrOffice,
+    createDemoDocxSample,
+    scanSecretsAndPii,
+    sanitizeSecretsAndPii,
+    inspectCsvDataset,
+    sanitizeCsvDataset,
+    sanitizeJsonText,
     computeByteEntropy,
     extractLsbPlaneRgba,
     analyzeLsbSteganalysis,
     computeImageQualityMetrics,
+    extractBitPlaneRgba,
+    computeErrorLevelRgba,
+    computeRgbHistogram,
+    applyLsbWashRgba,
+    computeForensicThreatScore,
+    parseWavPcm,
+    computeWaveformPeaks,
+    redactWavTimeRanges,
+    encryptToEnvelope,
+    decryptFromEnvelope,
+    buildSelfDecryptingHtmlEnvelope,
     formatHexDump,
     searchBinaryPattern,
+    summarizeBinaryDiff,
     WORLD_CONTINENTS,
     findNearestCities,
     generateMarkdownReport,
     generateForensicHtmlReport,
     sha256Hex,
     createZipArchive,
+    buildSampleExifPayload,
     createDemoScreenshotSample,
     createDemoGpsPhotoSample,
     createDemoSvgSample,
     createDemoPdfSample,
     createDemoMp4Sample,
     createDemoWavSample,
+    createDemoHeicSample,
+    createDemoSecretsTextSample,
+    createDemoCsvSample,
     createCommandPalette,
-    createVaultView
+    createVaultView,
+    createDlpView,
+    createCryptoModal,
+    createExportController,
+    createBatchView
   } = NT;
 
   const COLOR_SWATCHES = ['#000000', '#1e293b', '#f8fafc', '#38bdf8', '#f43f5e', '#f59e0b', '#10b981', '#6366f1'];
@@ -116,6 +154,18 @@
       note: 'Non-destructive callout frame rendered cleanly above redactions.',
       safe: true
     },
+    spotlight: {
+      name: 'Spotlight Focus',
+      hint: 'Drag to highlight one focus region while dimming the rest of the screenshot',
+      note: 'Darkroom spotlight mask dims outside pixels cleanly so reviewers focus on the target area.',
+      safe: true
+    },
+    eyedropper: {
+      name: 'Color Eyedropper',
+      hint: 'Click any pixel on the image to copy its exact #RRGGBB hex color into active palette',
+      note: 'Samples canvas pixels locally into Solid Blackout and Annotation swatches.',
+      safe: true
+    },
     arrow: {
       name: 'Callout Arrow',
       hint: 'Drag from origin to target to draw a directional arrow',
@@ -161,6 +211,9 @@
   }
 
   function createApp() {
+    const initialPrefs = loadPrefs ? loadPrefs() : { theme: 'dark', exportMime: 'image/png', exportQuality: 0.92, snapMode: 'pixelate', tourDismissed: false };
+    const forensicWorkerClient = createForensicWorkerClient ? createForensicWorkerClient() : null;
+
     const state = {
       mode: 'editor',
       activeTab: 'forensics',
@@ -183,6 +236,8 @@
       metadataReport: null,
       stegReport: null,
       lsbPlaneMode: 'off',
+      bitPlaneIndex: 0,
+      showGrid: false,
       scanCandidates: [],
       losslessScrubResult: null,
       history: null,
@@ -195,7 +250,7 @@
 
       // Tool settings
       toolSettings: {
-        snapMode: 'pixelate',
+        snapMode: initialPrefs.snapMode || 'pixelate',
         brushMode: 'pixelate',
         brushRadius: 18,
         textLabel: 'API KEY REDACTED',
@@ -219,9 +274,11 @@
 
       // Export settings
       exportSettings: {
-        mime: 'image/png',
-        quality: 0.92,
+        mime: initialPrefs.exportMime || 'image/png',
+        quality: Number.isFinite(initialPrefs.exportQuality) ? initialPrefs.exportQuality : 0.92,
         maxBytes: 0,
+        maxDim: 0,
+        lsbWash: false,
         watermark: {
           enabled: false,
           text: 'CONFIDENTIAL — DO NOT DISTRIBUTE',
@@ -254,7 +311,30 @@
     const loupeCanvas = $('loupe-canvas');
     const loupeCtx = loupeCanvas.getContext('2d');
     let vaultView = null;
+    let dlpView = null;
+    let cryptoModal = null;
+    let exportController = null;
+    let batchView = null;
     let commandPalette = null;
+    let currentThemePref = initialPrefs.theme || 'dark';
+
+    function applyTheme(themePref) {
+      currentThemePref = themePref || 'dark';
+      const resolved = resolveTheme ? resolveTheme(currentThemePref) : currentThemePref === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', resolved);
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', resolved === 'light' ? '#f1f5f9' : '#0b0e14');
+      }
+      const btn = $('btn-theme-toggle');
+      if (btn) {
+        btn.title = `Theme: ${currentThemePref} (${resolved}) — Click to cycle`;
+        const iconSpan = btn.querySelector('[data-icon]') || btn.firstElementChild;
+        if (iconSpan) {
+          iconSpan.innerHTML = ICONS[resolved === 'light' ? 'moon' : 'sun'] || ICONS.sun;
+        }
+      }
+    }
 
     function showToast(message, type = 'info') {
       const container = $('toast-container');
@@ -262,6 +342,15 @@
       toast.className = `toast ${type}`;
       toast.textContent = message;
       container.appendChild(toast);
+
+      const liveEl = $(type === 'error' || type === 'warn' ? 'sr-live-assertive' : 'sr-live-polite');
+      if (liveEl) {
+        liveEl.textContent = '';
+        requestAnimationFrame(() => {
+          liveEl.textContent = message;
+        });
+      }
+
       setTimeout(() => {
         toast.remove();
       }, 3600);
@@ -316,6 +405,7 @@
       $('btn-export-cert').disabled = !hasImg;
       $('btn-export-html').disabled = !hasImg;
       $('btn-export-md').disabled = !hasImg;
+      if ($('btn-export-encrypt')) $('btn-export-encrypt').disabled = !hasImg;
       $('btn-compare').disabled = !hasImg;
       $('btn-undo').disabled = !(state.history && state.history.canUndo());
       $('btn-redo').disabled = !(state.history && state.history.canRedo());
@@ -496,6 +586,27 @@
         ctx.restore();
       }
 
+      if (state.showGrid) {
+        ctx.save();
+        ctx.translate(frameOff.x, frameOff.y);
+        const w = snap.sourceCanvas.width;
+        const h = snap.sourceCanvas.height;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        for (let i = 1; i <= 2; i++) {
+          const gx = (w * i) / 3;
+          const gy = (h * i) / 3;
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, h);
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       // Auto-Scan detection candidates overlay
       if (state.scanCandidates && state.scanCandidates.length > 0 && !state.drag) {
         ctx.save();
@@ -590,10 +701,21 @@
         lsbCanvas.height = snap.sourceCanvas.height;
         const lctx = lsbCanvas.getContext('2d');
         const imgData = getSourceImageData(snap.sourceCanvas);
-        const lsbRgba = extractLsbPlaneRgba(imgData.data, activePlane);
+        const lsbRgba = extractBitPlaneRgba(imgData.data, state.bitPlaneIndex || 0, activePlane);
         lctx.putImageData(new ImageData(lsbRgba, snap.sourceCanvas.width, snap.sourceCanvas.height), 0, 0);
         viewCanvas = lsbCanvas;
-        $('compare-diff-stat').textContent = `LSB Plane (${activePlane.toUpperCase()})`;
+        $('compare-diff-stat').textContent = `Bit ${state.bitPlaneIndex || 0} Plane (${activePlane.toUpperCase()})`;
+        $('compare-diff-stat').classList.remove('hidden');
+      } else if (state.compareMode && state.compareStyle === 'ela') {
+        const elaCanvas = document.createElement('canvas');
+        elaCanvas.width = snap.sourceCanvas.width;
+        elaCanvas.height = snap.sourceCanvas.height;
+        const ectx = elaCanvas.getContext('2d');
+        const imgData = getSourceImageData(snap.sourceCanvas);
+        const elaRgba = computeErrorLevelRgba(imgData.data, snap.sourceCanvas.width, snap.sourceCanvas.height, 9);
+        ectx.putImageData(new ImageData(elaRgba, snap.sourceCanvas.width, snap.sourceCanvas.height), 0, 0);
+        viewCanvas = elaCanvas;
+        $('compare-diff-stat').textContent = 'High-Pass ELA Map (9× gain)';
         $('compare-diff-stat').classList.remove('hidden');
       } else if (state.compareMode && state.compareStyle === 'diff') {
         const diff = renderPixelDiffCanvas(snap.sourceCanvas, sanitized);
@@ -627,6 +749,7 @@
       $('btn-compare-curtain').classList.toggle('active', state.compareStyle === 'curtain');
       $('btn-compare-diff').classList.toggle('active', state.compareStyle === 'diff');
       $('btn-compare-steg').classList.toggle('active', state.compareStyle === 'steg');
+      if ($('btn-compare-ela')) $('btn-compare-ela').classList.toggle('active', state.compareStyle === 'ela');
 
       if (showCurtain) {
         const origFramed = renderStudioFrame(snap.sourceCanvas, state.frame);
@@ -773,7 +896,7 @@
         info.className = 'layer-info';
         const t = document.createElement('div');
         t.className = 'layer-name';
-        t.textContent = `#${idx + 1} ${cand.kind === 'qr' ? 'QR / Matrix Code' : 'Text Token'}`;
+        t.textContent = `#${idx + 1} ${cand.kind === 'qr' ? 'QR / Matrix Code' : cand.kind === 'barcode' ? '1D Barcode' : 'Text Token'}`;
         const sub = document.createElement('div');
         sub.className = 'layer-sub';
         sub.textContent = `${cand.x},${cand.y} · ${cand.width}×${cand.height} px`;
@@ -837,6 +960,41 @@
       document.querySelectorAll('#steg-plane-segmented .seg-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.stegPlane === state.lsbPlaneMode);
       });
+      if ($('select-bit-plane')) {
+        $('select-bit-plane').value = String(state.bitPlaneIndex || 0);
+      }
+
+      // Render live RGB + Luminance Histogram
+      const histCanvas = $('forensics-hist-canvas');
+      const snap = currentSnapshot();
+      if (histCanvas && snap.sourceCanvas) {
+        const imgData = getSourceImageData(snap.sourceCanvas);
+        const hist = computeRgbHistogram(imgData.data);
+        const ctx = histCanvas.getContext('2d');
+        const hw = histCanvas.width;
+        const hh = histCanvas.height;
+        ctx.clearRect(0, 0, hw, hh);
+        ctx.fillStyle = '#090b10';
+        ctx.fillRect(0, 0, hw, hh);
+        const channels = [
+          [hist.r, 'rgba(239, 68, 68, 0.72)'],
+          [hist.g, 'rgba(16, 185, 129, 0.72)'],
+          [hist.b, 'rgba(56, 189, 248, 0.72)']
+        ];
+        const maxVal = Math.max(1, hist.maxBin);
+        channels.forEach(([arr, stroke]) => {
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          for (let bin = 0; bin < 256; bin++) {
+            const x = (bin / 255) * hw;
+            const y = hh - (Math.sqrt(arr[bin]) / Math.sqrt(maxVal)) * (hh - 6) - 2;
+            if (bin === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        });
+      }
     }
 
     function renderForensicsPanel() {
@@ -999,6 +1157,7 @@
         ellipse: `Ellipse (${layer.mode || 'pixelate'})`,
         blur: 'Gaussian Blur',
         highlight: 'Highlight Box',
+        spotlight: 'Spotlight Focus',
         arrow: 'Callout Arrow',
         text: `Text: "${String(layer.text || 'Note').slice(0, 16)}"`,
         step: `Step #${layer.step || 1}`
@@ -1153,6 +1312,34 @@
       $('ctrl-text-callout').classList.toggle('hidden', effectiveType !== 'text');
 
       const maskMode = selected ? selected.mode : state.toolSettings.brushMode;
+      const safetyBadge = $('tool-safety-badge');
+      if (safetyBadge) {
+        let sLabel = 'Selection';
+        let sKind = 'reversible';
+        if (['pixelate', 'solid', 'noise', 'snap', 'crop'].includes(effectiveType)) {
+          sLabel = effectiveType === 'crop' ? 'Irreversible Crop' : 'Irreversible';
+          sKind = 'irreversible';
+        } else if (effectiveType === 'brush' || effectiveType === 'ellipse') {
+          if (maskMode === 'blur') {
+            sLabel = 'Reversible Blur';
+            sKind = 'reversible';
+          } else {
+            sLabel = 'Irreversible';
+            sKind = 'irreversible';
+          }
+        } else if (effectiveType === 'blur') {
+          sLabel = 'Reversible (Caution)';
+          sKind = 'reversible';
+        } else if (['highlight', 'spotlight', 'arrow', 'text', 'step'].includes(effectiveType)) {
+          sLabel = 'Annotation';
+          sKind = 'reversible';
+        } else if (effectiveType === 'eyedropper') {
+          sLabel = 'Utility';
+          sKind = 'reversible';
+        }
+        safetyBadge.textContent = sLabel;
+        safetyBadge.className = `safety-badge ${sKind}`;
+      }
       const showBlock =
         effectiveType === 'pixelate' ||
         (effectiveType === 'snap' && state.toolSettings.snapMode === 'pixelate') ||
@@ -1161,13 +1348,13 @@
         effectiveType === 'blur' ||
         ((effectiveType === 'brush' || effectiveType === 'ellipse') && maskMode === 'blur');
       const showColor =
-        ['solid', 'highlight', 'arrow', 'step', 'text'].includes(effectiveType) ||
+        ['solid', 'highlight', 'spotlight', 'arrow', 'step', 'text'].includes(effectiveType) ||
         (effectiveType === 'snap' && state.toolSettings.snapMode === 'solid') ||
         ((effectiveType === 'brush' || effectiveType === 'ellipse') && maskMode === 'solid');
 
       $('ctrl-block-size').classList.toggle('hidden', !showBlock);
       $('ctrl-blur-radius').classList.toggle('hidden', !showBlur);
-      $('ctrl-stroke-width').classList.toggle('hidden', effectiveType !== 'highlight' && effectiveType !== 'arrow');
+      $('ctrl-stroke-width').classList.toggle('hidden', effectiveType !== 'highlight' && effectiveType !== 'spotlight' && effectiveType !== 'arrow');
       $('ctrl-color-swatches').classList.toggle('hidden', !showColor);
 
       document.querySelectorAll('#snap-mode-segmented .seg-btn').forEach((b) => {
@@ -1329,7 +1516,7 @@
         layer.cellSize = 4;
         layer.color = state.toolSettings.solidColor;
       }
-      if (type === 'highlight') {
+      if (type === 'highlight' || type === 'spotlight') {
         layer.color = state.toolSettings.calloutColor === '#000000' ? '#38bdf8' : state.toolSettings.calloutColor;
         layer.strokeWidth = state.toolSettings.strokeWidth;
       }
@@ -1374,15 +1561,21 @@
       state.mode = mode;
       const isEditor = mode === 'editor';
       const isVault = mode === 'vault';
+      const isDlp = mode === 'dlp';
       const isBatch = mode === 'batch';
       $('mode-editor-btn').classList.toggle('active', isEditor);
       $('mode-editor-btn').setAttribute('aria-selected', String(isEditor));
       $('mode-vault-btn').classList.toggle('active', isVault);
       $('mode-vault-btn').setAttribute('aria-selected', String(isVault));
+      if ($('mode-dlp-btn')) {
+        $('mode-dlp-btn').classList.toggle('active', isDlp);
+        $('mode-dlp-btn').setAttribute('aria-selected', String(isDlp));
+      }
       $('mode-batch-btn').classList.toggle('active', isBatch);
       $('mode-batch-btn').setAttribute('aria-selected', String(isBatch));
       $('view-editor').classList.toggle('hidden', !isEditor);
       $('view-vault').classList.toggle('hidden', !isVault);
+      if ($('view-dlp')) $('view-dlp').classList.toggle('hidden', !isDlp);
       $('view-batch').classList.toggle('hidden', !isBatch);
       if (isEditor) {
         renderDisplay();
@@ -1556,10 +1749,40 @@
 
     async function loadSingleImageBytes(name, mime, bytes) {
       try {
+        if (bytes.length > 25 * 1024 * 1024) {
+          showToast(`Large image (${formatBytes(bytes.length)}): heavy forensic passes remain 100% local.`, 'warn');
+        }
         saveActiveDocState();
-        const [canvas, hash] = await Promise.all([decodeBytesToCanvas(bytes, mime), sha256Hex(bytes)]);
+        let canvas;
+        try {
+          canvas = await decodeBytesToCanvas(bytes, mime);
+        } catch (decodeErr) {
+          const heifFmt = detectHeifFamilyFormat ? detectHeifFamilyFormat(bytes) : 'unknown';
+          if ((heifFmt !== 'unknown' || /\.(heic|heif|avif)$/i.test(name)) && vaultView) {
+            setMode('vault');
+            await vaultView.inspectBytes(name, mime || 'image/heic', bytes);
+            showToast(`Browser cannot natively render ${heifFmt !== 'unknown' ? heifFmt.toUpperCase() : 'HEIC'} pixels on canvas — opened lossless HEIC Vault scrubber instead.`, 'warn');
+            return;
+          }
+          const rawRep = inspectImageMetadata(bytes);
+          if ((rawRep.format === 'tiff' || rawRep.format === 'bmp') && vaultView) {
+            setMode('vault');
+            await vaultView.inspectBytes(name, mime || 'image/tiff', bytes);
+            showToast(`Browser could not decode ${rawRep.format.toUpperCase()} directly on canvas — opened Binary Vault inspector.`, 'warn');
+            return;
+          }
+          throw decodeErr;
+        }
+
+        if (canvas.width * canvas.height > 16000000 || Math.max(canvas.width, canvas.height) > 6000) {
+          showToast(`High resolution (${canvas.width}×${canvas.height}): use Export Scale Cap to shrink output or trim memory.`, 'warn');
+        }
+
+        const entropyPromise = forensicWorkerClient
+          ? forensicWorkerClient.computeEntropyAsync(bytes)
+          : Promise.resolve(computeByteEntropy(bytes));
+        const [hash, fileEntropy] = await Promise.all([sha256Hex(bytes), entropyPromise]);
         const report = inspectImageMetadata(bytes);
-        const fileEntropy = computeByteEntropy(bytes);
         const imgData = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
         const stegReport = analyzeLsbSteganalysis(imgData.data, canvas.width, canvas.height, report.trailingBytes || 0);
 
@@ -1591,7 +1814,9 @@
         renderDisplay();
         requestAnimationFrame(() => fitToViewport());
 
-        if (report.tags.length > 0) {
+        if (report.animated) {
+          showToast(`Animated ${report.format.toUpperCase()} loaded: Studio exports frame 1; use Doc Vault or Batch to scrub all frames losslessly.`, 'warn');
+        } else if (report.tags.length > 0) {
           showToast(`Detected ${report.tags.length} metadata tag${report.tags.length === 1 ? '' : 's'} in ${name}`, 'warn');
         } else {
           showToast(`Loaded ${name} cleanly`, 'success');
@@ -1607,7 +1832,11 @@
       }
       state.documents.forEach((doc) => {
         if (doc.rawBytes && typeof doc.rawBytes.fill === 'function') doc.rawBytes.fill(0);
+        if (doc.history && typeof doc.history.clear === 'function') doc.history.clear();
       });
+      if (state.history && typeof state.history.clear === 'function') {
+        state.history.clear();
+      }
       state.batchItems.forEach((item) => {
         if (item.rawBytes && typeof item.rawBytes.fill === 'function') item.rawBytes.fill(0);
         if (item.scrubResult && item.scrubResult.bytes && typeof item.scrubResult.bytes.fill === 'function') {
@@ -1645,7 +1874,10 @@
       $('export-verify-box').classList.add('hidden');
       $('xmp-modal').classList.add('hidden');
       $('palette-modal').classList.add('hidden');
+      if ($('trust-modal')) $('trust-modal').classList.add('hidden');
       if (vaultView) vaultView.wipe();
+      if (dlpView) dlpView.wipe();
+      if (cryptoModal) cryptoModal.wipe();
 
       setMode('editor');
       renderDocTabsBar();
@@ -1653,7 +1885,7 @@
       renderLayersList();
       renderBatchView();
       renderDisplay();
-      showToast('Memory shredded: all image, document & batch buffers cleared', 'success');
+      showToast('Memory shredded: all image, document, DLP & batch buffers cleared', 'success');
     }
 
     function isSupportedVaultOrBatchFile(f) {
@@ -1663,14 +1895,14 @@
             f.type === 'application/pdf' ||
             f.type.startsWith('video/') ||
             f.type.startsWith('audio/') ||
-            /\.(png|jpe?g|webp|svg|pdf|mp4|mov|m4a|wav|mp3)$/i.test(f.name))
+            /\.(png|jpe?g|webp|gif|bmp|tif|tiff|heic|heif|avif|svg|pdf|docx|xlsx|pptx|zip|odt|ods|mp4|mov|m4a|wav|mp3|csv|json|txt|env|log)$/i.test(f.name))
       );
     }
 
     async function loadFilesFromInput(files, forceBatch = false) {
       const arr = Array.from(files || []).filter(isSupportedVaultOrBatchFile);
       if (arr.length === 0) {
-        showToast('Unsupported file. Supported: PNG, JPEG, WebP, SVG, PDF, MP4, MOV, M4A, WAV, MP3.', 'warn');
+        showToast('Unsupported file format.', 'warn');
         return;
       }
 
@@ -1679,18 +1911,27 @@
         await addFilesToBatch(arr);
       } else {
         const f = arr[0];
+        if (/\.(csv|json|txt|env|log)$/i.test(f.name) && dlpView) {
+          const text = await f.text();
+          setMode('dlp');
+          dlpView.loadText(text, f.name);
+          showToast(`Loaded ${f.name} into Secrets & PII Scanner`, 'info');
+          return;
+        }
         const bytes = new Uint8Array(await f.arrayBuffer());
+        const heifFmt = detectHeifFamilyFormat ? detectHeifFamilyFormat(bytes) : 'unknown';
         const isContainerOrDoc =
-          /\.(svg|pdf|mp4|mov|m4a|wav|mp3)$/i.test(f.name) ||
+          /\.(svg|pdf|docx|xlsx|pptx|zip|odt|ods|mp4|mov|m4a|wav|mp3)$/i.test(f.name) ||
           f.type === 'image/svg+xml' ||
           f.type === 'application/pdf' ||
           f.type.startsWith('video/') ||
           f.type.startsWith('audio/') ||
+          isZipBytes(bytes) ||
           isPdfBytes(bytes) ||
           isSvgBytes(bytes) ||
-          detectMediaFormat(bytes) !== 'unknown';
+          (heifFmt === 'unknown' && detectMediaFormat(bytes) !== 'unknown');
 
-        if ((state.mode === 'vault' || isContainerOrDoc) && vaultView) {
+        if ((state.mode === 'vault' || isContainerOrDoc || (heifFmt !== 'unknown' && state.mode === 'vault')) && vaultView) {
           setMode('vault');
           await vaultView.inspectBytes(f.name, f.type, bytes);
         } else {
@@ -1699,69 +1940,13 @@
       }
     }
 
-    // --- Export & Verification ---
-
-    async function encodeCanvasWithTarget(finalCanvas, mime, initialQuality, maxBytes) {
-      async function encodeAt(q) {
-        const blob = await new Promise((resolve, reject) => {
-          finalCanvas.toBlob(
-            (b) => (b ? resolve(b) : reject(new Error('Failed to encode clean image.'))),
-            mime,
-            q
-          );
-        });
-        return { blob, bytes: new Uint8Array(await blob.arrayBuffer()), quality: q };
-      }
-
-      let best = await encodeAt(initialQuality);
-      if (maxBytes > 0 && mime !== 'image/png' && best.bytes.length > maxBytes) {
-        let low = 0.25;
-        let high = initialQuality;
-        let candidateBest = null;
-        for (let step = 0; step < 6; step++) {
-          const mid = Number(((low + high) / 2).toFixed(2));
-          const attempt = await encodeAt(mid);
-          if (attempt.bytes.length <= maxBytes) {
-            candidateBest = attempt;
-            low = mid;
-          } else {
-            high = mid;
-          }
-        }
-        best = candidateBest || (await encodeAt(0.25));
-      }
-      return best;
-    }
-
-    async function renderCleanExportBlob() {
-      const snap = currentSnapshot();
-      if (!snap.sourceCanvas) throw new Error('No image loaded.');
-
-      const sanitized = renderSanitizedImage(snap.sourceCanvas, snap.layers, state.exportSettings.watermark);
-      const finalCanvas = renderStudioFrame(sanitized, state.frame);
-
-      const mime = state.exportSettings.mime;
-      const encoded = await encodeCanvasWithTarget(
-        finalCanvas,
-        mime,
-        state.exportSettings.quality,
-        state.exportSettings.maxBytes
-      );
-
-      const verifyReport = inspectImageMetadata(encoded.bytes);
-      const afterSha256 = await sha256Hex(encoded.bytes);
-      return {
-        blob: encoded.blob,
-        outBytes: encoded.bytes,
-        usedQuality: encoded.quality,
-        afterSha256,
-        verifyReport,
-        width: finalCanvas.width,
-        height: finalCanvas.height
-      };
-    }
+    // --- Export & Batch Delegation + Assistive Canvas Helpers ---
 
     function downloadBytes(bytes, filename, mime) {
+      if (exportController) {
+        exportController.downloadBytes(bytes, filename, mime);
+        return;
+      }
       const blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1774,461 +1959,106 @@
     }
 
     function cleanExportFilename(origName, mime) {
-      const extMap = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
-      const ext = extMap[mime] || 'png';
-      const base = (origName || 'sanitized-image').replace(/\.[^.]+$/, '');
-      return `${base}-clean.${ext}`;
+      return exportController
+        ? exportController.cleanExportFilename(origName, mime)
+        : `${(origName || 'sanitized-image').replace(/\.[^.]+$/, '')}-clean.png`;
     }
 
-    async function runExportAudit(triggerDownload) {
-      try {
-        const res = await renderCleanExportBlob();
-        const box = $('export-verify-box');
-        box.classList.remove('hidden');
-        const tagCount = res.verifyReport.tags.length;
-        box.className = `security-note ${tagCount === 0 ? 'safe' : 'warn'}`;
-        const qInfo = state.exportSettings.mime === 'image/png' ? '' : ` · Q=${Math.round(res.usedQuality * 100)}%`;
-
-        const snap = currentSnapshot();
-        let qualitySuffix = '';
-        if (
-          snap.sourceCanvas &&
-          state.lastSanitizedCanvas &&
-          snap.sourceCanvas.width === state.lastSanitizedCanvas.width &&
-          snap.sourceCanvas.height === state.lastSanitizedCanvas.height
-        ) {
-          const origData = getSourceImageData(snap.sourceCanvas).data;
-          const sanData = state.lastSanitizedCanvas
-            .getContext('2d')
-            .getImageData(0, 0, snap.sourceCanvas.width, snap.sourceCanvas.height).data;
-          const qMetrics = computeImageQualityMetrics(origData, sanData);
-          qualitySuffix =
-            qMetrics.changedPercent > 0
-              ? ` · PSNR ${qMetrics.psnrDb ?? '∞'} dB (${qMetrics.changedPercent}% px redacted)`
-              : ' · 0% px delta';
-        }
-
-        box.textContent = `Byte Audit: ${res.width}×${res.height} px · ${formatBytes(res.outBytes.length)}${qInfo}${qualitySuffix} · Verified ${tagCount} metadata tags remaining.`;
-
-        if (triggerDownload) {
-          const outName = cleanExportFilename(state.fileName, state.exportSettings.mime);
-          downloadBytes(res.outBytes, outName, state.exportSettings.mime);
-          showToast(`Saved ${outName} (${tagCount} metadata tags)`, 'success');
-        } else {
-          showToast('Pre-export byte audit passed: 0 metadata tags', 'success');
-        }
-      } catch (err) {
-        showToast(err.message || 'Export failed', 'error');
-      }
+    function renderCleanExportBlob() {
+      return exportController.renderCleanExportBlob();
     }
 
-    function buildAuditReportData(res) {
-      const snap = currentSnapshot();
-      const rep = state.metadataReport;
-      let gpsText = '';
-      if (rep && rep.gpsCoordinates) {
-        const nearest = findNearestCities(rep.gpsCoordinates.lat, rep.gpsCoordinates.lon, 1)[0];
-        const nearStr = nearest ? ` (near ${nearest.name}, ${nearest.country})` : '';
-        gpsText = `${rep.gpsCoordinates.lat.toFixed(5)}, ${rep.gpsCoordinates.lon.toFixed(5)}${nearStr}`;
-      }
-      return {
-        generatedAt: new Date().toISOString(),
-        fileName: state.fileName || 'clipboard-image',
-        format: rep ? rep.format : state.rawFormat || 'png',
-        dimensions: `${res.width}×${res.height} px`,
-        sourceSha256: state.sourceSha256 || null,
-        afterSha256: res.afterSha256 || null,
-        sourceSize: state.rawBytes ? formatBytes(state.rawBytes.length) : '—',
-        afterSize: formatBytes(res.outBytes.length),
-        gpsText,
-        tags: rep ? rep.tags : [],
-        layers: (snap.layers || []).map((l) => describeLayer(l))
-      };
+    function runExportAudit(triggerDownload) {
+      return exportController && exportController.runExportAudit(triggerDownload);
     }
 
-    async function downloadHtmlForensicReport() {
-      try {
-        const res = await renderCleanExportBlob();
-        const html = generateForensicHtmlReport(buildAuditReportData(res));
-        const base = (state.fileName || 'image').replace(/\.[^.]+$/, '');
-        downloadBytes(new TextEncoder().encode(html), `${base}-nulltrace-report.html`, 'text/html;charset=utf-8');
-        showToast('Downloaded standalone HTML Forensic Report', 'success');
-      } catch (err) {
-        showToast(err.message || 'Failed to build HTML report', 'error');
-      }
+    function downloadHtmlForensicReport() {
+      return exportController && exportController.downloadHtmlForensicReport();
     }
 
-    async function copyMarkdownSummary() {
-      try {
-        const res = await renderCleanExportBlob();
-        const md = generateMarkdownReport(buildAuditReportData(res));
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          await navigator.clipboard.writeText(md);
-          showToast('Copied Markdown Forensic Summary to clipboard', 'success');
-        } else {
-          const base = (state.fileName || 'image').replace(/\.[^.]+$/, '');
-          downloadBytes(new TextEncoder().encode(md), `${base}-nulltrace-summary.md`, 'text/markdown;charset=utf-8');
-          showToast('Saved Markdown Forensic Summary (.md)', 'success');
-        }
-      } catch (err) {
-        showToast(err.message || 'Failed to export Markdown summary', 'warn');
-      }
+    function copyMarkdownSummary() {
+      return exportController && exportController.copyMarkdownSummary();
     }
 
-    async function copyBase64DataUri() {
-      try {
-        const res = await renderCleanExportBlob();
-        const dataUri = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('Failed to build Data URI'));
-          reader.readAsDataURL(res.blob);
-        });
-        await navigator.clipboard.writeText(String(dataUri));
-        showToast(`Copied Base64 Data URI (${formatBytes(String(dataUri).length)})`, 'success');
-      } catch (err) {
-        showToast(err.message || 'Clipboard write failed', 'warn');
-      }
+    function copyBase64DataUri() {
+      return exportController && exportController.copyBase64DataUri();
     }
 
-    async function downloadAuditCertificate() {
-      try {
-        const res = await renderCleanExportBlob();
-        const snap = currentSnapshot();
-        const rep = state.metadataReport;
-        const certificate = {
-          tool: 'NullTrace Client-Side Privacy Studio',
-          generatedAt: new Date().toISOString(),
-          fileName: state.fileName || 'clipboard-image',
-          source: {
-            format: rep ? rep.format : 'unknown',
-            bytes: state.rawBytes ? state.rawBytes.length : 0,
-            sha256: state.sourceSha256 || null,
-            metadataTagsDetected: rep ? rep.tags.length : 0,
-            gpsExposed: Boolean(rep && rep.gpsCoordinates),
-            removedTags: rep ? rep.tags : []
-          },
-          sanitizedOutput: {
-            mime: state.exportSettings.mime,
-            width: res.width,
-            height: res.height,
-            bytes: res.outBytes.length,
-            sha256: res.afterSha256 || null,
-            remainingMetadataTags: res.verifyReport.tags.length,
-            verifiedClean: res.verifyReport.tags.length === 0
-          },
-          appliedLayers: (snap.layers || []).map((l) => describeLayer(l))
-        };
-        const jsonBytes = new TextEncoder().encode(JSON.stringify(certificate, null, 2));
-        const base = (state.fileName || 'image').replace(/\.[^.]+$/, '');
-        downloadBytes(jsonBytes, `${base}-nulltrace-audit.json`, 'application/json');
-        showToast('Downloaded cryptographic audit certificate (.json)', 'success');
-      } catch (err) {
-        showToast(err.message || 'Failed to build audit certificate', 'error');
-      }
+    function downloadAuditCertificate() {
+      return exportController && exportController.downloadAuditCertificate();
     }
 
-    async function copyCleanPngToClipboard() {
-      try {
-        if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
-          throw new Error('Clipboard image write requires HTTPS or localhost. Use Download Sanitized Image instead.');
-        }
-        const snap = currentSnapshot();
-        if (!snap.sourceCanvas) return;
-        const sanitized = renderSanitizedImage(snap.sourceCanvas, snap.layers, state.exportSettings.watermark);
-        const finalCanvas = renderStudioFrame(sanitized, state.frame);
-        const blob = await new Promise((resolve) => finalCanvas.toBlob(resolve, 'image/png'));
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        showToast('Copied sanitized PNG to clipboard', 'success');
-      } catch (err) {
-        showToast(err.message || 'Clipboard copy unavailable in this context', 'warn');
-      }
+    function copyCleanPngToClipboard() {
+      return exportController && exportController.copyCleanPngToClipboard();
     }
 
-    // --- Batch Scrub ---
-
-    function classifyBatchInput(name, mime, bytes) {
-      if (isPdfBytes(bytes) || mime === 'application/pdf' || /\.pdf$/i.test(name)) {
-        return {
-          formatKind: 'pdf',
-          reportBefore: inspectPdfMetadata(bytes),
-          outExt: 'pdf',
-          outMime: 'application/pdf'
-        };
-      }
-      if (isSvgBytes(bytes) || mime === 'image/svg+xml' || /\.svg$/i.test(name)) {
-        return {
-          formatKind: 'svg',
-          reportBefore: inspectSvgMetadata(bytes),
-          outExt: 'svg',
-          outMime: 'image/svg+xml'
-        };
-      }
-      const mediaFmt = detectMediaFormat(bytes);
-      if (
-        mediaFmt !== 'unknown' ||
-        (mime && (mime.startsWith('video/') || mime.startsWith('audio/'))) ||
-        /\.(mp4|mov|m4a|wav|mp3)$/i.test(name)
-      ) {
-        const rep = inspectMediaMetadata(bytes);
-        const ext = rep.format && rep.format !== 'unknown' ? rep.format : (name.split('.').pop() || 'mp4').toLowerCase();
-        return {
-          formatKind: 'media',
-          reportBefore: rep,
-          outExt: ext,
-          outMime: mime || 'application/octet-stream'
-        };
-      }
-      const rep = inspectImageMetadata(bytes);
-      const outExt = rep.format === 'png' ? 'png' : rep.format === 'webp' ? 'webp' : 'jpg';
-      return {
-        formatKind: 'image',
-        reportBefore: rep,
-        outExt,
-        outMime: mime || (outExt === 'png' ? 'image/png' : outExt === 'webp' ? 'image/webp' : 'image/jpeg')
-      };
+    function addBytesToBatch(name, mime, bytes) {
+      return batchView && batchView.addBytesToBatch(name, mime, bytes);
     }
 
-    async function addBytesToBatch(name, mime, bytes) {
-      const classified = classifyBatchInput(name, mime || '', bytes);
-      let thumbUrl = '';
-      if (classified.formatKind === 'image') {
-        try {
-          const blob = new Blob([bytes], { type: classified.outMime });
-          thumbUrl = URL.createObjectURL(blob);
-        } catch {
-          thumbUrl = '';
-        }
-      }
-
-      state.batchItems.push({
-        id: state.batchNextId++,
-        name,
-        mime: classified.outMime,
-        outExt: classified.outExt,
-        formatKind: classified.formatKind,
-        rawBytes: bytes,
-        thumbUrl,
-        reportBefore: classified.reportBefore,
-        scrubResult: null,
-        expanded: false
-      });
-    }
-
-    async function addFilesToBatch(files) {
-      for (const f of files) {
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        await addBytesToBatch(f.name, f.type, bytes);
-      }
-      renderBatchView();
-      showToast(`Queued ${files.length} file${files.length === 1 ? '' : 's'} for metadata scrub`, 'info');
-    }
-
-    async function scrubSingleBatchItem(item) {
-      if (item.formatKind === 'pdf') {
-        item.scrubResult = scrubPdfMetadata(item.rawBytes);
-        return;
-      }
-      if (item.formatKind === 'svg') {
-        item.scrubResult = scrubSvgMetadata(item.rawBytes);
-        return;
-      }
-      if (item.formatKind === 'media') {
-        item.scrubResult = scrubMediaMetadata(item.rawBytes);
-        return;
-      }
-
-      // Re-encode via canvas if rotated EXIF orientation (>1) OR batch watermark is enabled
-      if (item.reportBefore.orientation > 1 || state.batchWatermarkEnabled) {
-        const canvas = await decodeBytesToCanvas(item.rawBytes, item.mime);
-        const wm = state.batchWatermarkEnabled
-          ? { enabled: true, text: state.batchWatermarkText, mode: 'tiled', opacity: 0.24 }
-          : null;
-        const rendered = renderSanitizedImage(canvas, [], wm);
-        const targetMime =
-          item.reportBefore.format === 'png'
-            ? 'image/png'
-            : item.reportBefore.format === 'webp'
-            ? 'image/webp'
-            : 'image/jpeg';
-        const blob = await new Promise((resolve) => rendered.toBlob(resolve, targetMime, 0.94));
-        const outBytes = new Uint8Array(await blob.arrayBuffer());
-        const reportAfter = inspectImageMetadata(outBytes);
-        item.scrubResult = {
-          bytes: outBytes,
-          format: item.reportBefore.format,
-          strippedBytes: item.reportBefore.metadataByteCount || Math.max(0, item.rawBytes.length - outBytes.length),
-          removedCount: Math.max(0, item.reportBefore.tags.length - reportAfter.tags.length),
-          reportAfter,
-          reencodedForOrientation: item.reportBefore.orientation > 1
-        };
-      } else {
-        item.scrubResult = scrubImageMetadata(item.rawBytes, {
-          preserveColorProfile: state.batchPreserveIcc
-        });
-      }
+    function addFilesToBatch(files) {
+      return batchView && batchView.addFilesToBatch(files);
     }
 
     function renderBatchView() {
-      $('batch-count-badge').textContent = String(state.batchItems.length);
-      $('kpi-files').textContent = String(state.batchItems.length);
+      if (batchView) batchView.renderBatchView();
+    }
 
-      let totalTags = 0;
-      let totalGps = 0;
-      let totalSaved = 0;
-      let hasScrubbed = false;
-
-      for (const item of state.batchItems) {
-        totalTags += item.reportBefore.tags.length;
-        if (item.reportBefore.gpsCoordinates) totalGps += 1;
-        if (item.scrubResult) {
-          hasScrubbed = true;
-          totalSaved += item.scrubResult.strippedBytes;
-        }
+    function insertCenteredKeyboardBox() {
+      const snap = currentSnapshot();
+      if (!snap.sourceCanvas) {
+        showToast('Open an image in Redact Studio first to place a keyboard box.', 'warn');
+        return;
       }
+      const w = Math.max(40, Math.round(snap.sourceCanvas.width * 0.26));
+      const h = Math.max(24, Math.round(snap.sourceCanvas.height * 0.14));
+      const stagger = ((snap.layers ? snap.layers.length : 0) % 5) * 18;
+      const box = clampRect(
+        {
+          x: Math.round((snap.sourceCanvas.width - w) / 2) + stagger,
+          y: Math.round((snap.sourceCanvas.height - h) / 2) + stagger,
+          width: w,
+          height: h
+        },
+        snap.sourceCanvas.width,
+        snap.sourceCanvas.height
+      );
+      const toolType = ['pixelate', 'solid', 'noise', 'blur', 'ellipse', 'highlight'].includes(state.activeTool)
+        ? state.activeTool
+        : state.toolSettings.snapMode || 'pixelate';
+      const layer = buildBoxLayer(toolType, box);
+      mutateLayers((next) => next.push(layer));
+      state.selectedLayerId = layer.id;
+      setActiveTool('select');
+      renderLayersList();
+      renderToolControls();
+      showToast(`Placed ${TOOL_INFO[toolType].name} box (${layer.width}×${layer.height} px) — use Arrow keys to move`, 'success');
+    }
 
-      $('kpi-tags').textContent = String(totalTags);
-      $('kpi-gps').textContent = String(totalGps);
-      $('kpi-saved').textContent = formatBytes(totalSaved);
-
-      $('btn-batch-scrub-all').disabled = state.batchItems.length === 0;
-      $('btn-batch-clear').disabled = state.batchItems.length === 0;
-      $('btn-batch-zip').disabled = !hasScrubbed;
-
-      const list = $('batch-list');
-      list.innerHTML = '';
-
-      for (const item of state.batchItems) {
-        const card = document.createElement('div');
-        card.className = 'batch-item';
-
-        const main = document.createElement('div');
-        main.className = 'batch-item-main';
-
-        const left = document.createElement('div');
-        left.className = 'batch-item-left';
-
-        if (item.thumbUrl) {
-          const img = document.createElement('img');
-          img.className = 'batch-thumb';
-          img.alt = '';
-          img.src = item.thumbUrl;
-          left.appendChild(img);
-        } else {
-          const badge = document.createElement('div');
-          badge.className = 'batch-thumb';
-          badge.style.display = 'flex';
-          badge.style.alignItems = 'center';
-          badge.style.justifyContent = 'center';
-          badge.style.fontWeight = '700';
-          badge.style.fontSize = '11px';
-          badge.style.color = '#38bdf8';
-          badge.style.fontFamily = 'var(--font-mono)';
-          badge.textContent = (item.reportBefore.format || item.outExt || 'BIN').toUpperCase();
-          left.appendChild(badge);
-        }
-
-        const meta = document.createElement('div');
-        const title = document.createElement('div');
-        title.style.fontWeight = '600';
-        title.textContent = item.name;
-        const sub = document.createElement('div');
-        sub.className = 'mono';
-        sub.style.fontSize = '11px';
-        sub.style.color = 'var(--text-secondary)';
-        sub.textContent = `${(item.reportBefore.format || item.outExt || 'file').toUpperCase()} · ${formatBytes(item.rawBytes.length)}${
-          item.reportBefore.width ? ` · ${item.reportBefore.width}×${item.reportBefore.height}` : ''
-        }`;
-        meta.appendChild(title);
-        meta.appendChild(sub);
-
-        left.appendChild(meta);
-
-        const right = document.createElement('div');
-        right.className = 'batch-item-actions';
-
-        const pill = document.createElement('span');
-        if (item.scrubResult) {
-          pill.className = 'status-pill clean';
-          pill.textContent = `✓ Scrubbed (${item.scrubResult.reportAfter.tags.length} tags)`;
-        } else if (item.reportBefore.tags.length === 0) {
-          pill.className = 'status-pill clean';
-          pill.textContent = '0 Tags';
-        } else {
-          pill.className = `status-pill ${item.reportBefore.riskLevel === 'high' ? 'high' : 'medium'}`;
-          pill.textContent = `${item.reportBefore.gpsCoordinates ? 'GPS + ' : ''}${item.reportBefore.tags.length} Tags`;
-        }
-        right.appendChild(pill);
-
-        if (item.reportBefore.tags.length > 0) {
-          const toggleBtn = document.createElement('button');
-          toggleBtn.type = 'button';
-          toggleBtn.className = 'secondary-btn';
-          toggleBtn.textContent = item.expanded ? 'Hide Tags' : 'Inspect Tags';
-          toggleBtn.addEventListener('click', () => {
-            item.expanded = !item.expanded;
-            renderBatchView();
-          });
-          right.appendChild(toggleBtn);
-        }
-
-        const dlBtn = document.createElement('button');
-        dlBtn.type = 'button';
-        dlBtn.className = 'secondary-btn';
-        dlBtn.textContent = item.scrubResult ? 'Download Clean' : 'Scrub & Save';
-        dlBtn.addEventListener('click', async () => {
-          if (!item.scrubResult) await scrubSingleBatchItem(item);
-          renderBatchView();
-          const ext = item.outExt || 'bin';
-          const outName = `${item.name.replace(/\.[^.]+$/, '')}-scrubbed.${ext}`;
-          downloadBytes(item.scrubResult.bytes, outName, item.mime);
-        });
-        right.appendChild(dlBtn);
-
-        const rmBtn = document.createElement('button');
-        rmBtn.type = 'button';
-        rmBtn.className = 'mini-btn danger';
-        rmBtn.title = 'Remove from batch';
-        rmBtn.appendChild(makeSvgEl('trash'));
-        rmBtn.addEventListener('click', () => {
-          if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
-          state.batchItems = state.batchItems.filter((b) => b.id !== item.id);
-          renderBatchView();
-        });
-        right.appendChild(rmBtn);
-
-        main.appendChild(left);
-        main.appendChild(right);
-        card.appendChild(main);
-
-        if (item.expanded && item.reportBefore.tags.length > 0) {
-          const drawer = document.createElement('div');
-          drawer.className = 'batch-tags-drawer';
-          for (const tag of item.reportBefore.tags) {
-            const box = document.createElement('div');
-            box.className = 'meta-item';
-            const top = document.createElement('div');
-            top.className = 'meta-item-top';
-            const k = document.createElement('span');
-            k.className = 'meta-key';
-            k.textContent = tag.key;
-            const c = document.createElement('span');
-            c.className = `meta-cat ${tag.risk}`;
-            c.textContent = tag.category;
-            top.appendChild(k);
-            top.appendChild(c);
-            const v = document.createElement('div');
-            v.className = 'meta-val';
-            v.textContent = tag.value;
-            box.appendChild(top);
-            box.appendChild(v);
-            drawer.appendChild(box);
-          }
-          card.appendChild(drawer);
-        }
-
-        list.appendChild(card);
+    async function runFaceDetect() {
+      const snap = currentSnapshot();
+      if (!snap.sourceCanvas) {
+        showToast('Load an image in Redact Studio first.', 'warn');
+        return;
       }
+      if (!detectOfflineFaces) {
+        showToast('Offline face detector module unavailable.', 'warn');
+        return;
+      }
+      const res = await detectOfflineFaces(snap.sourceCanvas);
+      if (!res.supported) {
+        showToast('Browser native FaceDetector API unavailable here — use the Ellipse Mask (O) tool manually.', 'warn');
+        return;
+      }
+      if (!res.faces.length) {
+        showToast('Browser FaceDetector found 0 faces in this image.', 'info');
+        return;
+      }
+      state.scanCandidates = res.faces;
+      setActiveTab('forensics');
+      renderScanCandidatesCard();
+      renderDisplay();
+      showToast(`Browser FaceDetector flagged ${res.faces.length} region(s) — click Redact All or review manually.`, 'warn');
     }
 
     // --- Canvas Pointer Events ---
@@ -2239,6 +2069,23 @@
         if (!snap.sourceCanvas || state.compareMode) return;
         displayCanvas.setPointerCapture(e.pointerId);
         const pt = clientToImageCoords(e.clientX, e.clientY);
+
+        if (state.activeTool === 'eyedropper') {
+          const px = Math.max(0, Math.min(snap.sourceCanvas.width - 1, Math.round(pt.x)));
+          const py = Math.max(0, Math.min(snap.sourceCanvas.height - 1, Math.round(pt.y)));
+          const imgData = getSourceImageData(snap.sourceCanvas);
+          const idx = (py * snap.sourceCanvas.width + px) * 4;
+          const toHex = (n) => n.toString(16).padStart(2, '0');
+          const hex = `#${toHex(imgData.data[idx])}${toHex(imgData.data[idx + 1])}${toHex(imgData.data[idx + 2])}`;
+          state.toolSettings.solidColor = hex;
+          state.toolSettings.calloutColor = hex;
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(hex).catch(() => {});
+          }
+          setActiveTool('solid');
+          showToast(`Sampled ${hex.toUpperCase()} into active fill color (switched to Solid)`, 'success');
+          return;
+        }
 
         if (state.activeTool === 'snap') {
           const imgData = getSourceImageData(snap.sourceCanvas);
@@ -2565,17 +2412,21 @@
       }
       const imgData = getSourceImageData(snap.sourceCanvas);
       const qrCands = detectQrFinderCandidates(imgData.data, snap.sourceCanvas.width, snap.sourceCanvas.height);
+      const barcodeCands = detectBarcodeCandidates(imgData.data, snap.sourceCanvas.width, snap.sourceCanvas.height);
       const textCands = scanTextRowCandidates(imgData.data, snap.sourceCanvas.width, snap.sourceCanvas.height, {
         maxResults: 14
       });
-      state.scanCandidates = [...qrCands, ...textCands];
+      state.scanCandidates = [...qrCands, ...barcodeCands, ...textCands];
       setActiveTab('forensics');
       renderScanCandidatesCard();
       renderDisplay();
       if (state.scanCandidates.length > 0) {
-        showToast(`Auto-Scan flagged ${qrCands.length} QR/Matrix + ${textCands.length} text token regions`, 'warn');
+        showToast(
+          `Heuristic scan flagged ${qrCands.length} QR, ${barcodeCands.length} barcode & ${textCands.length} possible text region(s) — verify visually`,
+          'warn'
+        );
       } else {
-        showToast('Auto-Scan found 0 suspicious QR codes or token rows', 'success');
+        showToast('Heuristic scan found 0 QR codes, barcodes, or high-contrast possible text lines', 'success');
       }
     }
 
@@ -2583,11 +2434,24 @@
       // Mode tabs
       $('mode-editor-btn').addEventListener('click', () => setMode('editor'));
       $('mode-vault-btn').addEventListener('click', () => setMode('vault'));
+      if ($('mode-dlp-btn')) $('mode-dlp-btn').addEventListener('click', () => setMode('dlp'));
       $('mode-batch-btn').addEventListener('click', () => setMode('batch'));
       $('btn-open-batch-from-vault').addEventListener('click', () => setMode('batch'));
       $('btn-cmd-palette').addEventListener('click', () => {
         if (commandPalette) commandPalette.open();
       });
+      if ($('btn-open-crypto')) {
+        $('btn-open-crypto').addEventListener('click', () => {
+          if (cryptoModal) cryptoModal.open('encrypt');
+        });
+      }
+      if ($('btn-toggle-grid')) {
+        $('btn-toggle-grid').addEventListener('click', () => {
+          state.showGrid = !state.showGrid;
+          $('btn-toggle-grid').classList.toggle('active', state.showGrid);
+          renderDisplay();
+        });
+      }
 
       // Inspector tabs
       document.querySelectorAll('.inspector-tab').forEach((btn) => {
@@ -2644,6 +2508,54 @@
         e.target.value = '';
       });
 
+      if ($('btn-fast-scrub') && $('file-input-fast-scrub')) {
+        $('btn-fast-scrub').addEventListener('click', () => $('file-input-fast-scrub').click());
+        $('file-input-fast-scrub').addEventListener('change', async (e) => {
+          const f = e.target.files && e.target.files[0];
+          if (f && exportController) await exportController.fastScrubFile(f);
+          e.target.value = '';
+        });
+      }
+
+      if ($('btn-dismiss-tour') && $('tour-banner')) {
+        $('btn-dismiss-tour').addEventListener('click', () => {
+          $('tour-banner').classList.add('hidden');
+          if (savePrefs) savePrefs({ tourDismissed: true });
+        });
+      }
+
+      if ($('btn-theme-toggle')) {
+        $('btn-theme-toggle').addEventListener('click', () => {
+          const order = ['dark', 'light', 'auto'];
+          const next = order[(order.indexOf(currentThemePref) + 1) % order.length];
+          if (savePrefs) savePrefs({ theme: next });
+          applyTheme(next);
+          showToast(`Theme switched to ${next} (local only)`, 'info');
+        });
+      }
+
+      if ($('btn-kbd-add-box')) {
+        $('btn-kbd-add-box').addEventListener('click', insertCenteredKeyboardBox);
+      }
+      if ($('btn-detect-faces')) {
+        $('btn-detect-faces').addEventListener('click', runFaceDetect);
+      }
+
+      if ($('btn-footer-trust') && $('trust-modal')) {
+        $('btn-footer-trust').addEventListener('click', () => $('trust-modal').classList.remove('hidden'));
+      }
+      if ($('btn-close-trust') && $('trust-modal')) {
+        $('btn-close-trust').addEventListener('click', () => $('trust-modal').classList.add('hidden'));
+      }
+      if ($('btn-trust-done') && $('trust-modal')) {
+        $('btn-trust-done').addEventListener('click', () => $('trust-modal').classList.add('hidden'));
+      }
+      if ($('trust-modal')) {
+        $('trust-modal').addEventListener('click', (e) => {
+          if (e.target === $('trust-modal')) $('trust-modal').classList.add('hidden');
+        });
+      }
+
       $('btn-batch-add').addEventListener('click', () => $('file-input-batch').click());
       $('file-input-batch').addEventListener('change', (e) => {
         if (e.target.files.length) loadFilesFromInput(e.target.files, true);
@@ -2680,6 +2592,10 @@
       $('btn-compare').addEventListener('click', () => {
         if (state.activeTool === 'crop') setActiveTool('select');
         state.compareMode = !state.compareMode;
+        if (!state.compareMode && state.compareStyle === 'steg') {
+          state.lsbPlaneMode = 'off';
+          renderStegCard();
+        }
         renderDisplay();
       });
       $('btn-compare-curtain').addEventListener('click', () => {
@@ -2700,6 +2616,14 @@
         renderStegCard();
         renderDisplay();
       });
+      if ($('btn-compare-ela')) {
+        $('btn-compare-ela').addEventListener('click', () => {
+          state.compareStyle = 'ela';
+          state.lsbPlaneMode = 'off';
+          renderStegCard();
+          renderDisplay();
+        });
+      }
       $('btn-header-export').addEventListener('click', () => runExportAudit(true));
       $('btn-panic-wipe').addEventListener('click', panicWipe);
 
@@ -2752,7 +2676,7 @@
         const result = scrubImageMetadata(state.rawBytes, { preserveColorProfile: true });
         state.losslessScrubResult = result;
         renderForensicsPanel();
-        const ext = result.format === 'png' ? 'png' : result.format === 'webp' ? 'webp' : 'jpg';
+        const ext = result.format === 'png' ? 'png' : result.format === 'webp' ? 'webp' : result.format === 'gif' ? 'gif' : 'jpg';
         const outName = `${(state.fileName || 'image').replace(/\.[^.]+$/, '')}-scrubbed.${ext}`;
         downloadBytes(result.bytes, outName, `image/${ext === 'jpg' ? 'jpeg' : ext}`);
         showToast(`Lossless scrub complete: ${result.removedCount} tags removed`, 'success');
@@ -2760,12 +2684,16 @@
 
       $('btn-send-to-vault').addEventListener('click', async () => {
         if (!state.rawBytes || !vaultView) return;
-        const mime =
-          state.rawFormat === 'png'
-            ? 'image/png'
-            : state.rawFormat === 'webp'
-            ? 'image/webp'
-            : 'image/jpeg';
+        const mimeMap = {
+          png: 'image/png',
+          webp: 'image/webp',
+          gif: 'image/gif',
+          bmp: 'image/bmp',
+          tiff: 'image/tiff',
+          heic: 'image/heic',
+          avif: 'image/avif'
+        };
+        const mime = mimeMap[state.rawFormat] || 'image/jpeg';
         setMode('vault');
         await vaultView.inspectBytes(state.fileName || 'image', mime, state.rawBytes);
       });
@@ -2800,6 +2728,14 @@
           renderDisplay();
         });
       });
+      if ($('select-bit-plane')) {
+        $('select-bit-plane').addEventListener('change', (e) => {
+          state.bitPlaneIndex = Number(e.target.value) || 0;
+          if (state.lsbPlaneMode === 'off') state.lsbPlaneMode = 'all';
+          renderStegCard();
+          renderDisplay();
+        });
+      }
 
       $('btn-save-template').addEventListener('click', () => {
         const snap = currentSnapshot();
@@ -2899,6 +2835,7 @@
       document.querySelectorAll('#snap-mode-segmented .seg-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.toolSettings.snapMode = btn.dataset.snapMode;
+          if (savePrefs) savePrefs({ snapMode: state.toolSettings.snapMode });
           renderToolControls();
         });
       });
@@ -3021,6 +2958,7 @@
       document.querySelectorAll('#format-segmented .seg-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.exportSettings.mime = btn.dataset.format;
+          if (savePrefs) savePrefs({ exportMime: state.exportSettings.mime });
           document.querySelectorAll('#format-segmented .seg-btn').forEach((b) => {
             b.classList.toggle('active', b === btn);
           });
@@ -3032,10 +2970,21 @@
         const pct = Number(e.target.value);
         state.exportSettings.quality = pct / 100;
         $('val-export-quality').textContent = `${pct}%`;
+        if (savePrefs) savePrefs({ exportQuality: state.exportSettings.quality });
       });
       $('select-target-size').addEventListener('change', (e) => {
         state.exportSettings.maxBytes = Number(e.target.value) || 0;
       });
+      if ($('select-export-maxdim')) {
+        $('select-export-maxdim').addEventListener('change', (e) => {
+          state.exportSettings.maxDim = Number(e.target.value) || 0;
+        });
+      }
+      if ($('toggle-lsb-wash')) {
+        $('toggle-lsb-wash').addEventListener('change', (e) => {
+          state.exportSettings.lsbWash = e.target.checked;
+        });
+      }
 
       $('toggle-watermark').addEventListener('change', (e) => {
         state.exportSettings.watermark.enabled = e.target.checked;
@@ -3064,96 +3013,13 @@
       $('btn-export-cert').addEventListener('click', downloadAuditCertificate);
       $('btn-export-html').addEventListener('click', downloadHtmlForensicReport);
       $('btn-export-md').addEventListener('click', copyMarkdownSummary);
-
-      // Batch view controls
-      $('toggle-batch-icc').addEventListener('change', (e) => {
-        state.batchPreserveIcc = e.target.checked;
-      });
-      $('toggle-batch-anon').addEventListener('change', (e) => {
-        state.batchAnonymize = e.target.checked;
-      });
-      $('toggle-batch-audit').addEventListener('change', (e) => {
-        state.batchIncludeAudit = e.target.checked;
-      });
-      $('toggle-batch-watermark').addEventListener('change', (e) => {
-        state.batchWatermarkEnabled = e.target.checked;
-        $('batch-watermark-row').classList.toggle('hidden', !e.target.checked);
-      });
-      $('input-batch-watermark').addEventListener('input', (e) => {
-        state.batchWatermarkText = e.target.value;
-      });
-      $('btn-batch-load-samples').addEventListener('click', async () => {
-        const btn = $('btn-batch-load-samples');
-        if (btn.disabled) return;
-        btn.disabled = true;
-        try {
-          const [s1, s2, s3, s4] = await Promise.all([
-            createDemoScreenshotSample(),
-            createDemoGpsPhotoSample(),
-            Promise.resolve(createDemoPdfSample()),
-            Promise.resolve(createDemoSvgSample())
-          ]);
-          await addBytesToBatch(s1.name, s1.mime, s1.bytes);
-          await addBytesToBatch(s2.name, s2.mime, s2.bytes);
-          await addBytesToBatch(s3.name, s3.mime, s3.bytes);
-          await addBytesToBatch(s4.name, s4.mime, s4.bytes);
-          renderBatchView();
-          showToast('Queued 4 multi-format samples (PNG, JPEG+GPS, PDF, SVG)', 'info');
-        } finally {
-          btn.disabled = false;
-        }
-      });
-      $('btn-batch-scrub-all').addEventListener('click', async () => {
-        for (const item of state.batchItems) {
-          await scrubSingleBatchItem(item);
-        }
-        renderBatchView();
-        showToast(`Scrubbed all ${state.batchItems.length} files cleanly`, 'success');
-      });
-      $('btn-batch-zip').addEventListener('click', async () => {
-        const scrubbed = state.batchItems.filter((i) => i.scrubResult);
-        if (!scrubbed.length) return;
-        const zipEntries = scrubbed.map((item, idx) => {
-          const ext = item.outExt || 'bin';
-          const outName = state.batchAnonymize
-            ? `clean-${String(idx + 1).padStart(3, '0')}.${ext}`
-            : `${item.name.replace(/\.[^.]+$/, '')}-scrubbed.${ext}`;
-          return {
-            name: outName,
-            data: item.scrubResult.bytes,
-            origName: item.name,
-            item
-          };
+      if ($('btn-export-encrypt')) {
+        $('btn-export-encrypt').addEventListener('click', () => {
+          if (cryptoModal) cryptoModal.open('encrypt');
         });
+      }
 
-        if (state.batchIncludeAudit) {
-          const summary = await Promise.all(
-            zipEntries.map(async (entry) => ({
-              outputFile: entry.name,
-              originalFile: state.batchAnonymize ? '[REDACTED]' : entry.origName,
-              removedTags: entry.item.scrubResult.removedCount,
-              strippedBytes: entry.item.scrubResult.strippedBytes,
-              remainingTags: entry.item.scrubResult.reportAfter.tags.length,
-              outputSha256: await sha256Hex(entry.data)
-            }))
-          );
-          zipEntries.push({
-            name: '_nulltrace-audit.json',
-            data: new TextEncoder().encode(JSON.stringify({ generatedAt: new Date().toISOString(), files: summary }, null, 2))
-          });
-        }
-
-        const archive = createZipArchive(zipEntries);
-        downloadBytes(archive, 'nulltrace-scrubbed-batch.zip', 'application/zip');
-        showToast(`Downloaded ZIP with ${scrubbed.length} clean files`, 'success');
-      });
-      $('btn-batch-clear').addEventListener('click', () => {
-        state.batchItems.forEach((i) => i.thumbUrl && URL.revokeObjectURL(i.thumbUrl));
-        state.batchItems = [];
-        renderBatchView();
-      });
-
-      // Global drag & drop
+      // Global & viewport drag & drop
       const stage = $('viewport-stage');
       const batchZone = $('batch-dropzone');
 
@@ -3175,6 +3041,20 @@
       }
       wireDropTarget(stage, false);
       wireDropTarget(batchZone, true);
+
+      document.body.addEventListener('dragover', (e) => {
+        if (e.defaultPrevented) return;
+        if (e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files')) {
+          e.preventDefault();
+        }
+      });
+      document.body.addEventListener('drop', (e) => {
+        if (e.defaultPrevented) return;
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          e.preventDefault();
+          loadFilesFromInput(e.dataTransfer.files, state.mode === 'batch');
+        }
+      });
 
       // Global clipboard paste
       window.addEventListener('paste', async (e) => {
@@ -3237,6 +3117,11 @@
           }
           $('shortcuts-modal').classList.add('hidden');
           $('xmp-modal').classList.add('hidden');
+          if ($('trust-modal')) $('trust-modal').classList.add('hidden');
+          if (cryptoModal && cryptoModal.isOpen()) {
+            cryptoModal.close();
+            return;
+          }
           state.selectedLayerId = null;
           state.cropDraft = null;
           state.snapPreview = null;
@@ -3274,6 +3159,8 @@
           o: 'ellipse',
           g: 'blur',
           h: 'highlight',
+          k: 'spotlight',
+          i: 'eyedropper',
           a: 'arrow',
           t: 'text',
           s: 'step',
@@ -3282,6 +3169,10 @@
         const tool = keyMap[e.key.toLowerCase()];
         if (tool) {
           setActiveTool(tool);
+        } else if (e.key.toLowerCase() === 'm') {
+          insertCenteredKeyboardBox();
+        } else if (e.key === '#') {
+          if ($('btn-toggle-grid')) $('btn-toggle-grid').click();
         } else if (e.key === '0') {
           fitToViewport();
         } else if (e.key === '=' || e.key === '+') {
@@ -3297,34 +3188,41 @@
       return [
         { title: 'Switch to Redact Studio', category: 'View', shortcut: 'Editor', action: () => setMode('editor') },
         { title: 'Switch to Doc & Media Vault', category: 'View', shortcut: 'Vault', action: () => setMode('vault') },
+        { title: 'Switch to Secrets, PII & CSV Sanitizer', category: 'View', shortcut: 'DLP', action: () => setMode('dlp') },
         { title: 'Switch to Multi-Format Batch Scrub', category: 'View', shortcut: 'Batch', action: () => setMode('batch') },
-        { title: 'Auto-Scan for QR Codes & Secret Tokens', category: 'Forensics', keywords: 'detect qr token', action: runAutoScan, enabled: hasImage },
+        { title: 'Switch Color Theme (Dark / Light / Auto)', category: 'View', keywords: 'theme light dark', action: () => $('btn-theme-toggle') && $('btn-theme-toggle').click() },
+        { title: 'Open Privacy Architecture & Honest Limits', category: 'Security', keywords: 'trust privacy limits csp', action: () => $('trust-modal') && $('trust-modal').classList.remove('hidden') },
+        { title: 'Fast-Scrub Photo in 1 Click (Download Clean)', category: 'Security', keywords: 'exif fast scrub heic', action: () => $('file-input-fast-scrub') && $('file-input-fast-scrub').click() },
+        { title: 'Place Redaction Box via Keyboard', category: 'Tools', shortcut: 'M', action: insertCenteredKeyboardBox, enabled: hasImage },
+        { title: 'Detect Faces Locally (Browser FaceDetector)', category: 'Forensics', keywords: 'face blur mask', action: runFaceDetect, enabled: hasImage },
+        { title: 'Open Zero-Knowledge AES-256 Vault (Encrypt / Decrypt)', category: 'Security', keywords: 'aes crypto lock password', action: () => cryptoModal && cryptoModal.open('encrypt') },
+        { title: 'Heuristic Scan for QR, Barcodes & Possible Text Regions', category: 'Forensics', keywords: 'detect qr barcode token', action: runAutoScan, enabled: hasImage },
         {
           title: 'Inspect Active File in Binary Hex Vault',
           category: 'Forensics',
           keywords: 'hex binary bytes',
           action: async () => {
             setMode('vault');
-            const mime =
-              state.rawFormat === 'png'
-                ? 'image/png'
-                : state.rawFormat === 'webp'
-                ? 'image/webp'
-                : 'image/jpeg';
+            const mimeMap = { png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', tiff: 'image/tiff', heic: 'image/heic', avif: 'image/avif' };
+            const mime = mimeMap[state.rawFormat] || 'image/jpeg';
             await vaultView.inspectBytes(state.fileName || 'image', mime, state.rawBytes);
           },
           enabled: Boolean(state.rawBytes)
         },
-        { title: 'Toggle LSB Steganography Bit-Plane', category: 'Forensics', keywords: 'steg lsb plane', action: () => { state.compareMode = true; state.compareStyle = 'steg'; if (state.lsbPlaneMode === 'off') state.lsbPlaneMode = 'all'; renderStegCard(); renderDisplay(); }, enabled: hasImage },
+        { title: 'Toggle Bit-Plane Steganography Overlay', category: 'Forensics', keywords: 'steg lsb plane bit', action: () => { state.compareMode = true; state.compareStyle = 'steg'; if (state.lsbPlaneMode === 'off') state.lsbPlaneMode = 'all'; renderStegCard(); renderDisplay(); }, enabled: hasImage },
+        { title: 'Toggle High-Pass ELA Forgery Map', category: 'Forensics', keywords: 'ela error level edge', action: () => { state.compareMode = true; state.compareStyle = 'ela'; state.lsbPlaneMode = 'off'; renderStegCard(); renderDisplay(); }, enabled: hasImage },
         { title: 'Lossless Binary Metadata Scrub', category: 'Forensics', keywords: 'exif strip', action: () => $('btn-lossless-scrub').click(), enabled: Boolean(state.rawBytes) },
         { title: 'Tool: Magic Line Snap', category: 'Tools', shortcut: 'L', action: () => { setMode('editor'); setActiveTool('snap'); } },
         { title: 'Tool: Block Pixelate', category: 'Tools', shortcut: 'P', action: () => { setMode('editor'); setActiveTool('pixelate'); } },
         { title: 'Tool: Crypto Noise', category: 'Tools', shortcut: 'N', action: () => { setMode('editor'); setActiveTool('noise'); } },
         { title: 'Tool: Freehand Brush', category: 'Tools', shortcut: 'F', action: () => { setMode('editor'); setActiveTool('brush'); } },
         { title: 'Tool: Ellipse Avatar / Face Mask', category: 'Tools', shortcut: 'O', action: () => { setMode('editor'); setActiveTool('ellipse'); } },
+        { title: 'Tool: Darkroom Spotlight Focus', category: 'Tools', shortcut: 'K', action: () => { setMode('editor'); setActiveTool('spotlight'); } },
+        { title: 'Tool: Color Eyedropper Picker', category: 'Tools', shortcut: 'I', action: () => { setMode('editor'); setActiveTool('eyedropper'); } },
         { title: 'Tool: Solid Blackout', category: 'Tools', shortcut: 'B', action: () => { setMode('editor'); setActiveTool('solid'); } },
         { title: 'Tool: Gaussian Blur', category: 'Tools', shortcut: 'G', action: () => { setMode('editor'); setActiveTool('blur'); } },
         { title: 'Tool: Crop Canvas', category: 'Tools', shortcut: 'C', action: () => { setMode('editor'); setActiveTool('crop'); } },
+        { title: 'Toggle Rule-of-Thirds Alignment Grid', category: 'Tools', shortcut: '#', action: () => $('btn-toggle-grid') && $('btn-toggle-grid').click() },
         { title: 'Toggle Before / After Curtain', category: 'Compare', action: () => { state.compareMode = !state.compareMode; state.compareStyle = 'curtain'; renderDisplay(); }, enabled: hasImage },
         { title: 'Toggle Pixel Diff Heatmap', category: 'Compare', action: () => { state.compareMode = true; state.compareStyle = 'diff'; renderDisplay(); }, enabled: hasImage },
         { title: 'Download Sanitized Output Image', category: 'Export', action: () => runExportAudit(true), enabled: hasImage },
@@ -3335,15 +3233,89 @@
         { title: 'Load Redaction Template (.json)', category: 'Template', action: () => $('btn-load-template').click(), enabled: hasImage },
         { title: 'Load Demo: Screenshot Leak (PNG + QR)', category: 'Demo', action: () => $('btn-demo-screenshot').click() },
         { title: 'Load Demo: GPS Photo (JPEG + XMP + EOF)', category: 'Demo', action: () => $('btn-demo-photo').click() },
+        { title: 'Inspect Sample Word .DOCX (OOXML + GPS Photo)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoDocxSample(buildSampleExifPayload())); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
+        { title: 'Inspect Sample iPhone .HEIC (ISO-BMFF + GPS)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoHeicSample(buildSampleExifPayload())); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
         { title: 'Inspect Sample SVG (XSS + Trackers)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoSvgSample()); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
         { title: 'Inspect Sample PDF (/Info + XMP)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoPdfSample()); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
         { title: 'Inspect Sample MP4 (GPS Atom)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoMp4Sample()); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
-        { title: 'Inspect Sample WAV (RIFF Info)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoWavSample()); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
+        { title: 'Inspect Sample WAV (1.5s PCM + Waveform)', category: 'Demo', action: async () => { setMode('vault'); const s = await Promise.resolve(createDemoWavSample()); await vaultView.inspectBytes(s.name, s.mime, s.bytes); } },
+        { title: 'Scan Sample Secrets .ENV (JWT + AWS + Unicode)', category: 'Demo', action: () => { setMode('dlp'); $('btn-dlp-demo-text').click(); } },
+        { title: 'Scan Sample HR CSV Dataset', category: 'Demo', action: () => { setMode('dlp'); $('btn-dlp-demo-csv').click(); } },
         { title: 'Panic Wipe All Memory Buffers', category: 'Security', shortcut: 'Shift+Esc', action: panicWipe }
       ];
     }
 
     function init() {
+      exportController = createExportController({
+        $,
+        state,
+        currentSnapshot,
+        getSourceImageData,
+        describeLayer,
+        formatBytes,
+        showToast,
+        renderSanitizedImage,
+        renderStudioFrame,
+        applyLsbWashRgba,
+        computeImageQualityMetrics,
+        inspectImageMetadata,
+        scrubImageMetadata,
+        detectHeifFamilyFormat,
+        inspectHeicMetadata,
+        scrubHeicMetadata,
+        isPdfBytes,
+        scrubPdfMetadata,
+        isSvgBytes,
+        scrubSvgMetadata,
+        isZipBytes,
+        scrubZipOrOffice,
+        detectMediaFormat,
+        scrubMediaMetadata,
+        sha256Hex,
+        findNearestCities,
+        generateMarkdownReport,
+        generateForensicHtmlReport
+      });
+      batchView = createBatchView({
+        $,
+        state,
+        formatBytes,
+        showToast,
+        makeSvgEl,
+        downloadBytes,
+        decodeBytesToCanvas,
+        renderSanitizedImage,
+        sha256Hex,
+        createZipArchive,
+        inspectImageMetadata,
+        scrubImageMetadata,
+        detectHeifFamilyFormat,
+        inspectHeicMetadata,
+        scrubHeicMetadata,
+        isPdfBytes,
+        inspectPdfMetadata,
+        scrubPdfMetadata,
+        isSvgBytes,
+        inspectSvgMetadata,
+        scrubSvgMetadata,
+        isZipBytes,
+        inspectZipOrOffice,
+        scrubZipOrOffice,
+        detectMediaFormat,
+        inspectMediaMetadata,
+        scrubMediaMetadata,
+        inspectCsvDataset,
+        sanitizeCsvDataset,
+        scanSecretsAndPii,
+        sanitizeJsonText,
+        buildSampleExifPayload,
+        createDemoScreenshotSample,
+        createDemoGpsPhotoSample,
+        createDemoDocxSample,
+        createDemoPdfSample,
+        createDemoSvgSample,
+        createDemoHeicSample
+      });
       vaultView = createVaultView({
         $,
         formatBytes,
@@ -3351,6 +3323,11 @@
         downloadBytes,
         inspectImageMetadata,
         scrubImageMetadata,
+        detectHeifFamilyFormat,
+        inspectHeicMetadata,
+        scrubHeicMetadata,
+        createDemoHeicSample,
+        forensicWorkerClient,
         inspectMediaMetadata,
         scrubMediaMetadata,
         inspectPdfMetadata,
@@ -3360,6 +3337,16 @@
         isPdfBytes,
         isSvgBytes,
         detectMediaFormat,
+        isZipBytes,
+        inspectZipOrOffice,
+        scrubZipOrOffice,
+        parseWavPcm,
+        computeWaveformPeaks,
+        redactWavTimeRanges,
+        computeForensicThreatScore,
+        summarizeBinaryDiff,
+        buildSampleExifPayload,
+        createDemoDocxSample,
         sha256Hex,
         computeByteEntropy,
         formatHexDump,
@@ -3370,7 +3357,63 @@
         createDemoWavSample,
         createDemoGpsPhotoSample,
         renderOfflineGpsSvg,
-        findNearestCities
+        findNearestCities,
+        onEncryptRequest: () => cryptoModal && cryptoModal.open('encrypt')
+      });
+      dlpView = createDlpView({
+        $,
+        showToast,
+        downloadBytes,
+        scanSecretsAndPii,
+        sanitizeSecretsAndPii,
+        inspectCsvDataset,
+        sanitizeCsvDataset,
+        sanitizeJsonText,
+        createDemoSecretsTextSample,
+        createDemoCsvSample
+      });
+      cryptoModal = createCryptoModal({
+        $,
+        formatBytes,
+        showToast,
+        downloadBytes,
+        encryptToEnvelope,
+        decryptFromEnvelope,
+        buildSelfDecryptingHtmlEnvelope,
+        getActivePayload: async () => {
+          if (state.mode === 'dlp' && dlpView && dlpView.getSanitizedBytes()) {
+            const b = dlpView.getSanitizedBytes();
+            return {
+              bytes: b,
+              fileName: `clean-${dlpView.state.inputName || 'output.txt'}`,
+              mime: 'text/plain;charset=utf-8'
+            };
+          }
+          if (state.mode === 'vault' && vaultView && vaultView.state.bytes) {
+            return {
+              bytes: vaultView.state.bytes,
+              fileName: vaultView.state.name || 'vault-file.bin',
+              mime: vaultView.state.mime || 'application/octet-stream'
+            };
+          }
+          if (currentSnapshot().sourceCanvas) {
+            const res = await renderCleanExportBlob();
+            return {
+              bytes: res.outBytes,
+              fileName: cleanExportFilename(state.fileName, state.exportSettings.mime),
+              mime: state.exportSettings.mime
+            };
+          }
+          return null;
+        },
+        onOpenDecryptedBytes: async (fileName, mime, bytes) => {
+          if (mime.startsWith('image/') && !/\.svg$/i.test(fileName)) {
+            await loadSingleImageBytes(fileName, mime, bytes);
+          } else {
+            setMode('vault');
+            await vaultView.inspectBytes(fileName, mime, bytes);
+          }
+        }
       });
       commandPalette = createCommandPalette({
         modalId: 'palette-modal',
@@ -3380,13 +3423,28 @@
       });
 
       hydrateStaticIcons();
+      applyTheme(initialPrefs.theme);
+      if ($('tour-banner') && initialPrefs.tourDismissed) {
+        $('tour-banner').classList.add('hidden');
+      }
+      document.querySelectorAll('#format-segmented .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.format === state.exportSettings.mime);
+      });
+      $('ctrl-export-quality').classList.toggle('hidden', state.exportSettings.mime === 'image/png');
+      const qPct = Math.round((state.exportSettings.quality || 0.92) * 100);
+      $('range-export-quality').value = String(qPct);
+      $('val-export-quality').textContent = `${qPct}%`;
+
       renderFrameControls();
       setActiveTool(state.activeTool);
       renderForensicsPanel();
       renderBatchView();
       bindCanvasEvents();
       bindUiControls();
+      batchView.bind();
       vaultView.bind();
+      dlpView.bind();
+      cryptoModal.bind();
       commandPalette.bind();
       updateHeaderAndStatus();
     }

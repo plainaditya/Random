@@ -314,7 +314,7 @@
   }
 
   class HistoryStack {
-    constructor(initialState, limit = 60) {
+    constructor(initialState, limit = 30) {
       this.limit = limit;
       this.entries = [this.clone(initialState)];
       this.index = 0;
@@ -360,6 +360,17 @@
       if (!this.canRedo()) return null;
       this.index += 1;
       return this.current();
+    }
+
+    clear() {
+      this.entries.forEach((entry) => {
+        if (entry) {
+          entry.sourceCanvas = null;
+          entry.layers = [];
+        }
+      });
+      this.entries = [];
+      this.index = -1;
     }
   }
 
@@ -746,6 +757,30 @@
     ctx.restore();
   }
 
+  function drawSpotlight(ctx, canvasW, canvasH, layer) {
+    const x = Math.max(0, Math.round(layer.x));
+    const y = Math.max(0, Math.round(layer.y));
+    const w = Math.max(4, Math.min(canvasW - x, Math.round(layer.width)));
+    const h = Math.max(4, Math.min(canvasH - y, Math.round(layer.height)));
+    const radius = Math.min(14, Math.floor(Math.min(w, h) / 4));
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 10, 16, 0.66)';
+    ctx.beginPath();
+    ctx.rect(0, 0, canvasW, canvasH);
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, radius);
+    else ctx.rect(x, y, w, h);
+    ctx.fill('evenodd');
+
+    ctx.strokeStyle = layer.color || '#38bdf8';
+    ctx.lineWidth = Math.max(2, layer.strokeWidth || 3);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, radius);
+    else ctx.rect(x, y, w, h);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function renderPixelDiffCanvas(sourceCanvas, sanitizedCanvas) {
     const w = Math.min(sourceCanvas.width, sanitizedCanvas.width);
     const h = Math.min(sourceCanvas.height, sanitizedCanvas.height);
@@ -851,10 +886,11 @@
       }
     }
 
-    // 2. Annotations on top
+    // 2. Annotations & spotlights on top
     for (const layer of layers) {
       if (layer.hidden || REDACTION_TYPES.has(layer.type)) continue;
-      if (layer.type === 'highlight') drawHighlight(ctx, layer);
+      if (layer.type === 'spotlight') drawSpotlight(ctx, w, h, layer);
+      else if (layer.type === 'highlight') drawHighlight(ctx, layer);
       else if (layer.type === 'arrow') drawArrow(ctx, layer);
       else if (layer.type === 'step') drawStepBadge(ctx, layer);
       else if (layer.type === 'text') drawTextCallout(ctx, layer);
@@ -954,6 +990,40 @@
     return out;
   }
 
+  function auditRedactionCoverage(origRgba, cleanRgba, width, height, layers) {
+    const redactions = (layers || []).filter((l) => !l.hidden && REDACTION_TYPES.has(l.type));
+    const report = [];
+    for (const l of redactions) {
+      const box = l.type === 'brush'
+        ? getBrushBounds(l)
+        : { x: Math.max(0, Math.round(l.x)), y: Math.max(0, Math.round(l.y)), width: Math.round(l.width || 0), height: Math.round(l.height || 0) };
+      const x0 = Math.max(0, box.x);
+      const y0 = Math.max(0, box.y);
+      const x1 = Math.min(width, box.x + box.width);
+      const y1 = Math.min(height, box.y + box.height);
+      let sampled = 0;
+      let altered = 0;
+      for (let y = y0; y < y1; y += 2) {
+        for (let x = x0; x < x1; x += 2) {
+          const i = (y * width + x) * 4;
+          const d =
+            Math.abs(origRgba[i] - cleanRgba[i]) +
+            Math.abs(origRgba[i + 1] - cleanRgba[i + 1]) +
+            Math.abs(origRgba[i + 2] - cleanRgba[i + 2]);
+          sampled += 1;
+          if (d > 6) altered += 1;
+        }
+      }
+      report.push({
+        id: l.id,
+        type: l.type,
+        sampledPixels: sampled,
+        alteredRatio: sampled ? Number((altered / sampled).toFixed(3)) : 0
+      });
+    }
+    return report;
+  }
+
   return {
     REDACTION_TYPES,
     STUDIO_BACKDROPS,
@@ -971,6 +1041,7 @@
     HistoryStack,
     serializeRedactionTemplate,
     applyRedactionTemplate,
+    auditRedactionCoverage,
     renderSanitizedImage,
     renderPixelDiffCanvas,
     renderStudioFrame

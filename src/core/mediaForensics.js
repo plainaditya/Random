@@ -260,14 +260,18 @@
           }
         }
 
-        // Convert udta/meta/uuid privacy boxes inside moov/trak into inert 'free' padding boxes
-        // Preserving exact byte size ensures stco/co64 media sample offsets NEVER break!
-        if ((b.type === 'udta' || b.type === 'meta' || b.type === 'uuid') && (parentType === 'moov' || parentType === 'trak')) {
+        // Convert udta/meta/uuid privacy boxes into inert 'free' padding boxes and zero every byte of old metadata.
+        // Preserving exact box byte size guarantees stco/co64 media sample offsets NEVER break.
+        if (
+          (b.type === 'udta' || b.type === 'meta' || b.type === 'uuid') &&
+          (parentType === 'moov' || parentType === 'trak' || parentType === '')
+        ) {
           out[b.start + 4] = 0x66; // 'f'
           out[b.start + 5] = 0x72; // 'r'
           out[b.start + 6] = 0x65; // 'e'
           out[b.start + 7] = 0x65; // 'e'
-          out.fill(0, b.start + 8, b.end);
+          const hdrLen = view.getUint32(b.start, false) === 1 ? 16 : 8;
+          out.fill(0, b.start + hdrLen, b.end);
           strippedBytes += b.end - b.start;
           continue;
         }

@@ -122,3 +122,29 @@ test('inspects and strips ID3v2 and ID3v1 tags from MP3 bytes while preserving M
   assert.equal(scrub.reportAfter.tags.length, 0);
   assert.equal(scrub.reportAfter.riskLevel, 'clean');
 });
+
+test('zeroes MP4 root-level meta/udta boxes and payload bytes cleanly (no cleartext remnants)', () => {
+  const enc = new TextEncoder();
+  function box(type, payload) {
+    const out = new Uint8Array(8 + payload.length);
+    new DataView(out.buffer).setUint32(0, out.length, false);
+    out.set(enc.encode(type), 4);
+    out.set(payload, 8);
+    return out;
+  }
+
+  const ftyp = box('ftyp', enc.encode('isom\x00\x00\x02\x00isom'));
+  const mdat = box('mdat', new Uint8Array(32).fill(0xaa));
+  const secretStr = 'SECRET_CAMERA_SERIAL_9981';
+  const rootMeta = box('meta', enc.encode(`\x00\x00\x00\x00${secretStr}`));
+  const sample = concatBytes([ftyp, mdat, rootMeta]);
+
+  const scrubbed = scrubMediaMetadata(sample);
+  assert.equal(scrubbed.bytes.length, sample.length);
+  const metaStart = ftyp.length + mdat.length;
+  // Box header converts to 'free' and payload becomes 0x00 filled
+  assert.equal(new TextDecoder().decode(scrubbed.bytes.subarray(metaStart + 4, metaStart + 8)), 'free');
+  const clearedPayload = scrubbed.bytes.subarray(metaStart + 8, sample.length);
+  assert.ok(clearedPayload.every((b) => b === 0));
+  assert.equal(new TextDecoder('latin1').decode(scrubbed.bytes).includes(secretStr), false);
+});

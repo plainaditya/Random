@@ -259,8 +259,80 @@
     return candidates;
   }
 
+  /**
+   * Detects 1D vertical-bar barcode candidates by spotting horizontal dense alternating dark/light runs
+   * repeated consistently across consecutive scan rows.
+   */
+  function detectBarcodeCandidates(rgba, width, height) {
+    if (!rgba || width < 64 || height < 24) return [];
+    const lum = toLuminance(rgba, width, height);
+    const hits = [];
+    const yStep = 2;
+
+    for (let y = 6; y < height - 6; y += yStep) {
+      let runEdges = 0;
+      let segStart = -1;
+      let prevDark = lum[y * width] < 130;
+
+      for (let x = 1; x < width; x++) {
+        const dark = lum[y * width + x] < 130;
+        if (dark !== prevDark) {
+          if (segStart < 0) segStart = x;
+          runEdges += 1;
+          prevDark = dark;
+        } else if (x - (segStart < 0 ? x : segStart) > 12 && !dark) {
+          // Wide light gap resets span if run hasn't closed inside compact bar sequence
+          let gapCount = 0;
+          while (x + gapCount < width && lum[y * width + x + gapCount] >= 130 && gapCount < 16) gapCount++;
+          if (gapCount >= 14) {
+            if (runEdges >= 18 && x - segStart >= 48) {
+              hits.push({ y, x1: segStart, x2: x });
+            }
+            runEdges = 0;
+            segStart = -1;
+          }
+        }
+      }
+      if (runEdges >= 18 && segStart >= 0 && width - segStart >= 48) {
+        hits.push({ y, x1: segStart, x2: width - 1 });
+      }
+    }
+
+    if (hits.length < 4) return [];
+
+    // Group adjacent vertical scan rows with overlapping horizontal extents
+    const groups = [];
+    for (const h of hits) {
+      const match = groups.find(
+        (g) =>
+          Math.abs(h.y - g.maxY) <= 6 &&
+          Math.min(h.x2, g.x2) - Math.max(h.x1, g.x1) >= 24
+      );
+      if (match) {
+        match.x1 = Math.min(match.x1, h.x1);
+        match.x2 = Math.max(match.x2, h.x2);
+        match.maxY = h.y;
+        match.count += 1;
+      } else {
+        groups.push({ x1: h.x1, x2: h.x2, minY: h.y, maxY: h.y, count: 1 });
+      }
+    }
+
+    return groups
+      .filter((g) => g.count >= 4 && g.maxY - g.minY >= 14 && g.x2 - g.x1 >= 52)
+      .map((g) => ({
+        x: Math.max(0, g.x1 - 4),
+        y: Math.max(0, g.minY - 4),
+        width: Math.min(width - Math.max(0, g.x1 - 4), g.x2 - g.x1 + 8),
+        height: Math.min(height - Math.max(0, g.minY - 4), g.maxY - g.minY + 8),
+        kind: 'barcode',
+        reason: `1D Barcode Pattern (${g.x2 - g.x1}×${g.maxY - g.minY})`
+      }));
+  }
+
   return {
     detectQrFinderCandidates,
+    detectBarcodeCandidates,
     scanTextRowCandidates
   };
 });

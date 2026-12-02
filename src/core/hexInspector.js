@@ -104,8 +104,57 @@
     return offsets;
   }
 
+  /**
+   * Produces a structured summary of removed/changed segments comparing raw before-scrub vs clean after-scrub buffers.
+   */
+  function summarizeBinaryDiff(beforeBytes, afterBytes, reportBefore = null) {
+    const beforeLen = beforeBytes ? beforeBytes.length : 0;
+    const afterLen = afterBytes ? afterBytes.length : 0;
+    const removedBytes = Math.max(0, beforeLen - afterLen);
+
+    const changedOffsets = [];
+    const minLen = Math.min(beforeLen, afterLen);
+    let inRun = false;
+    let runStart = 0;
+
+    for (let i = 0; i < minLen; i++) {
+      if (beforeBytes[i] !== afterBytes[i]) {
+        if (!inRun) {
+          inRun = true;
+          runStart = i;
+        }
+      } else if (inRun) {
+        changedOffsets.push({ start: runStart, end: i, bytes: i - runStart });
+        inRun = false;
+        if (changedOffsets.length >= 24) break;
+      }
+    }
+    if (inRun && changedOffsets.length < 24) {
+      changedOffsets.push({ start: runStart, end: minLen, bytes: minLen - runStart });
+    }
+
+    const strippedSegments = ((reportBefore && reportBefore.byteMap) || [])
+      .filter((s) => s.kind === 'privacy')
+      .map((s) => ({
+        label: s.label,
+        start: s.start,
+        end: s.end,
+        bytes: s.bytes
+      }));
+
+    return {
+      beforeLen,
+      afterLen,
+      removedBytes,
+      inPlaceOverwriteCount: changedOffsets.length,
+      changedSpans: changedOffsets,
+      strippedSegments
+    };
+  }
+
   return {
     formatHexDump,
-    searchBinaryPattern
+    searchBinaryPattern,
+    summarizeBinaryDiff
   };
 });

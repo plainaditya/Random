@@ -1,0 +1,17 @@
+{
+  "name": "NullTrace — Zero-Upload Privacy Studio",
+  "short_name": "NullTrace",
+  "description": "Remove GPS location, secret tokens, and hidden tracking data from photos, PDFs, Office files, audio, and logs completely locally in your browser.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#0ea5e9",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

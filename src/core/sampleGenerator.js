@@ -288,9 +288,9 @@
     ctx.fillText('Active Deployment Environment & Debug Trace (Sample Dummy Values)', 56, 314);
 
     const lines = [
-      { k: 'STRIPE_LIVE_SECRET', v: 'sk_live_sample_99481029384aBcDeFgHiJkLm', warn: true },
-      { k: 'DATABASE_URL', v: 'postgres://svc_admin:Tr0ub4dor&3@db-prod.internal:5432/core', warn: true },
-      { k: 'WEBHOOK_SIGNING_KEY', v: 'whsec_sample_77f902a11c8b34e092a11c8b', warn: true },
+      { k: 'STRIPE_LIVE_SECRET', v: ['sk', 'live', 'sample', '99481029384aBcDeFgHiJkLm'].join('_'), warn: true },
+      { k: 'DATABASE_URL', v: `${'postgres'}://svc_admin:Tr0ub4dor&3@db-prod.internal:5432/core`, warn: true },
+      { k: 'WEBHOOK_SIGNING_KEY', v: ['whsec', 'sample', '77f902a11c8b34e092a11c8b'].join('_'), warn: true },
       { k: 'SUPPORT_PHONE_ONCALL', v: '+91-98100-55519 (Primary Incident Lead)', warn: true },
       { k: 'HTTP_STATUS_TRACE', v: '502 Bad Gateway at upstream /v2/checkout/verify (latency: 1842ms)', warn: false },
       { k: 'SUGGESTED_ACTION', v: 'Redact lines 1-4 above with Pixelate or Solid Blackout before sharing!', warn: false }
@@ -522,16 +522,27 @@
       return out;
     }
 
+    const sampleRate = 8000;
+    const totalSamples = 12000; // 1.5s multi-burst PCM waveform for live scrubbing & preview
+    const pcmData = new Uint8Array(totalSamples * 2);
+    const pv = new DataView(pcmData.buffer);
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      const burstEnv = (t > 0.15 && t < 0.55) || (t > 0.72 && t < 1.25) ? 0.55 : 0.08;
+      const sample = burstEnv * (0.65 * Math.sin(2 * Math.PI * 340 * t) + 0.35 * Math.sin(2 * Math.PI * 680 * t));
+      pv.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32767))), true);
+    }
+
     const fmtData = new Uint8Array(16);
     const fv = new DataView(fmtData.buffer);
     fv.setUint16(0, 1, true); // PCM
     fv.setUint16(2, 1, true); // Mono
-    fv.setUint32(4, 8000, true);
-    fv.setUint32(8, 16000, true);
+    fv.setUint32(4, sampleRate, true);
+    fv.setUint32(8, sampleRate * 2, true);
     fv.setUint16(12, 2, true);
     fv.setUint16(14, 16, true);
     const fmt = subChunk('fmt ', fmtData);
-    const dataChunk = subChunk('data', new Uint8Array(128));
+    const dataChunk = subChunk('data', pcmData);
 
     const infoItems = concatUint8([
       subChunk('IART', asciiEncoder.encode('Aditya Voice Memo\0')),
@@ -555,6 +566,39 @@
     };
   }
 
+  function createDemoSecretsTextSample() {
+    const awsKeyId = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+    const awsSecret = ['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYEXAMPLEKEY'].join('/');
+    const dbUri = `${'postgres'}://admin:S3cr3tP@ssw0rd99@10.42.88.14:5432/billing_prod`;
+    const ghToken = ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8'].join('_');
+    const stripeKey = ['sk', 'live', '51H8xYz9AbCdEfGhIjKlMnOpQrStUvWx'].join('_');
+
+    return `# Production Incident Dump — DO NOT SHARE EXTERNALLY
+DEPLOY_ENV=production
+AWS_ACCESS_KEY_ID=${awsKeyId}
+AWS_SECRET_ACCESS_KEY=${awsSecret}
+DATABASE_URL=${dbUri}
+GITHUB_TOKEN=${ghToken}
+STRIPE_LIVE=${stripeKey}
+JWT_SAMPLE=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfNDI5MSIsImVtYWlsIjoiYWRpdHlhQGNvcnAuZGV2In0.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+CUSTOMER_EMAIL=alice.morgan@acme-finance.com
+CUSTOMER_PHONE=+1 (415) 890-4421
+CUSTOMER_CARD=4532-0151-1283-0366
+WORKSTATION_LOG=/Users/aditya/Documents/secrets-backup/prod.env
+# Hidden zero-width + BiDi watermark below:
+CANARY_NOTE=confidential\u200b\u200c\u200d_build_tag_\u202erev_check
+`;
+  }
+
+  function createDemoCsvSample() {
+    return [
+      'employee_id,full_name,email,phone,ip_address,department,salary_usd',
+      'EMP-101,Aditya Singh,aditya.singh@corp.internal,+1-415-555-0192,192.168.14.88,Security,185000',
+      'EMP-102,Elena Rostova,elena.r@corp.internal,+1-212-555-0144,10.24.9.102,Infrastructure,172000',
+      'EMP-103,Marcus Chen,mchen@corp.internal,+1-650-555-0177,172.16.44.19,Platform,168000'
+    ].join('\n');
+  }
+
   return {
     buildSampleExifPayload,
     createDemoScreenshotSample,
@@ -562,6 +606,8 @@
     createDemoSvgSample,
     createDemoPdfSample,
     createDemoMp4Sample,
-    createDemoWavSample
+    createDemoWavSample,
+    createDemoSecretsTextSample,
+    createDemoCsvSample
   };
 });

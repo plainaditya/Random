@@ -3,15 +3,39 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NullTrace — Client-Side Image Redaction & Metadata Forensics</title>
-  <link
-    rel="icon"
-    type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2'%3E%3Cpath d='M12 2.5 4.5 5.5v6c0 5.1 3.2 9.4 7.5 10.5 4.3-1.1 7.5-5.4 7.5-10.5v-6L12 2.5Z'/%3E%3Cpath d='M9 12.2 11 14.2 15.2 10'/%3E%3C/svg%3E"
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; connect-src 'none';"
   />
+  <meta
+    name="description"
+    content="NullTrace: 100% client-side photo redaction and metadata sanitizer for photos, HEIC, GIF, PDF, DOCX, SVG, MP4, WAV, and text logs — enforced offline with CSP connect-src 'none'."
+  />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="NullTrace — Zero-Upload Image Redaction &amp; Metadata Forensics" />
+  <meta
+    property="og:description"
+    content="Remove location and hidden metadata from photos, redact secrets irreversibly, and sanitize documents 100% in your browser with CSP connect-src 'none'."
+  />
+  <meta property="og:url" content="https://plainaditya.github.io/Random/" />
+  <meta property="og:image" content="assets/icon.svg" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="NullTrace — Client-Side Redaction &amp; Metadata Sanitizer" />
+  <meta
+    name="twitter:description"
+    content="100% browser-side redaction &amp; binary metadata scrubbing with zero network requests."
+  />
+  <link rel="canonical" href="https://plainaditya.github.io/Random/" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <title>NullTrace — Client-Side Image Redaction &amp; Metadata Forensics</title>
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
   <link rel="stylesheet" href="styles/app.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main-workspace">Skip to workspace</a>
+  <div id="sr-live-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="sr-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
   <div class="app-shell">
     <!-- Top Header -->
     <header class="app-header">
@@ -34,6 +58,9 @@
           <button id="mode-vault-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
             Doc &amp; Media Vault
           </button>
+          <button id="mode-dlp-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
+            Secrets &amp; PII
+          </button>
           <button id="mode-batch-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
             Batch Scrub <span id="batch-count-badge" class="badge-count">0</span>
           </button>
@@ -45,6 +72,9 @@
         <button id="btn-cmd-palette" class="icon-btn" type="button" title="Command Palette (Ctrl+K)">
           <span data-icon="command"></span>
         </button>
+        <button id="btn-open-crypto" class="icon-btn" type="button" title="AES-256-GCM Encrypted Vault (.ntenc / HTML)">
+          <span data-icon="lock"></span>
+        </button>
         <button id="btn-compare" class="icon-btn" type="button" title="Before / After Compare" disabled>
           <span data-icon="compare"></span>
           <span class="btn-label">Compare</span>
@@ -55,10 +85,13 @@
         <button id="btn-redo" class="icon-btn" type="button" title="Redo (Ctrl+Y)" disabled>
           <span data-icon="redo"></span>
         </button>
-        <button id="btn-shortcuts" class="icon-btn" type="button" title="Keyboard Shortcuts (?)">
+        <button id="btn-shortcuts" class="icon-btn" type="button" title="Keyboard Shortcuts (?)" aria-label="Keyboard Shortcuts">
           <span data-icon="help"></span>
         </button>
-        <button id="btn-panic-wipe" class="icon-btn danger-btn" type="button" title="Panic Wipe — Shred Image &amp; Memory (Shift+Esc)">
+        <button id="btn-theme-toggle" class="icon-btn" type="button" title="Theme: Dark / Light / System" aria-label="Switch color theme">
+          <span data-icon="sun"></span>
+        </button>
+        <button id="btn-panic-wipe" class="icon-btn danger-btn" type="button" title="Panic Wipe — Shred Image &amp; Memory (Shift+Esc)" aria-label="Panic Wipe memory">
           <span data-icon="shred"></span>
         </button>
         <button id="btn-header-export" class="primary-btn" type="button" disabled>
@@ -69,7 +102,7 @@
     </header>
 
     <!-- Main Workspace -->
-    <main class="workspace">
+    <main id="main-workspace" class="workspace">
       <!-- Single Image Redactor View -->
       <section id="view-editor" class="editor-view">
         <!-- Left Tool Rail -->
@@ -113,6 +146,14 @@
             <span data-icon="highlight"></span>
             <span class="tool-shortcut">H</span>
           </button>
+          <button class="tool-btn" data-tool="spotlight" type="button" title="Darkroom Spotlight Focus (K)">
+            <span data-icon="spotlight"></span>
+            <span class="tool-shortcut">K</span>
+          </button>
+          <button class="tool-btn" data-tool="eyedropper" type="button" title="Sample Canvas Color Eyedropper (I)">
+            <span data-icon="eyedropper"></span>
+            <span class="tool-shortcut">I</span>
+          </button>
           <button class="tool-btn" data-tool="arrow" type="button" title="Callout Arrow (A)">
             <span data-icon="arrow"></span>
             <span class="tool-shortcut">A</span>
@@ -132,8 +173,11 @@
 
           <div class="tool-divider"></div>
 
-          <button id="btn-auto-scan" class="tool-btn" type="button" title="Auto-Scan Screenshot for QR Codes &amp; Secret Lines">
+          <button id="btn-auto-scan" class="tool-btn" type="button" title="Heuristic Scan for QR Codes, Barcodes &amp; Possible Text Regions (Manual Review)">
             <span data-icon="scan"></span>
+          </button>
+          <button id="btn-toggle-grid" class="tool-btn" type="button" title="Toggle Precision Rule-of-Thirds &amp; Pixel Grid (#)">
+            <span data-icon="grid"></span>
           </button>
           <button id="btn-zoom-in" class="tool-btn" type="button" title="Zoom In (+)">
             <span data-icon="zoomIn"></span>
@@ -154,22 +198,47 @@
             <div id="empty-vault" class="empty-vault">
               <div class="vault-badge">
                 <span data-icon="shield" style="width:14px;height:14px;display:inline-flex;"></span>
-                <span>100% Local Browser Processing · Zero Uploads</span>
+                <span>100% Local Browser Processing · Enforced Zero Uploads</span>
               </div>
               <h1>Redact Secrets &amp; Strip Hidden EXIF Metadata</h1>
               <p>
-                Drop a screenshot or camera photo, or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste from clipboard.
-                Inspect GPS coordinates, camera fingerprints, and PNG text chunks — then destroy sensitive pixels irreversibly.
+                Remove location and hidden data from photos before you share them, or permanently black out sensitive parts of screenshots.
+                Drop any file anywhere on this window, or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste from clipboard.
               </p>
+
+              <div id="tour-banner" class="tour-banner">
+                <div class="tour-head">
+                  <strong>Quick Start Guide (3 Steps)</strong>
+                  <button id="btn-dismiss-tour" class="link-btn" type="button">Dismiss</button>
+                </div>
+                <div class="tour-steps">
+                  <div class="tour-step">
+                    <span class="tour-num">1</span>
+                    <span><b>Open or Drop</b> a photo, screenshot, HEIC, PDF, or DOCX anywhere.</span>
+                  </div>
+                  <div class="tour-step">
+                    <span class="tour-num">2</span>
+                    <span><b>Redact or Inspect</b> using irreversible Pixelate/Blackout/Noise or binary Vault scrubbing.</span>
+                  </div>
+                  <div class="tour-step">
+                    <span class="tour-num">3</span>
+                    <span><b>Verify Proof</b> with Before &rarr; After tag re-parsing and CSP <code class="mono">connect-src 'none'</code>.</span>
+                  </div>
+                </div>
+              </div>
 
               <div class="vault-actions">
                 <button id="btn-open-single" class="primary-btn" type="button">
                   <span data-icon="upload"></span>
                   <span>Open Image</span>
                 </button>
+                <button id="btn-fast-scrub" class="secondary-btn" type="button" title="Select JPEG, PNG, WebP, GIF, or HEIC/HEIF to strip EXIF/GPS/XMP and download in 1 click">
+                  <span data-icon="shield"></span>
+                  <span>Fast-Scrub File (1-Click)</span>
+                </button>
                 <button id="btn-open-batch-from-vault" class="secondary-btn" type="button">
                   <span data-icon="layers"></span>
-                  <span>Batch Scrub Multiple Photos</span>
+                  <span>Batch Scrub Multiple Files</span>
                 </button>
               </div>
 
@@ -198,16 +267,20 @@
               </div>
 
               <div class="trust-strip">
-                <span>• Cryptographic Noise &amp; True Block Pixelation</span>
-                <span>• Binary JPEG/PNG/WebP Forensics</span>
-                <span>• Self-Verified Clean Exports</span>
+                <span>• Browser-Enforced Zero Network (<code class="mono">connect-src 'none'</code>)</span>
+                <span>• Strips GPS, Camera &amp; Tracking Tags</span>
+                <span>• Re-Parsed Clean Export Proof</span>
               </div>
             </div>
 
             <!-- Interactive Canvas Wrapper -->
             <div id="canvas-frame-wrap" class="canvas-frame-wrap hidden">
               <div class="checkerboard-bg">
-                <canvas id="display-canvas"></canvas>
+                <canvas
+                  id="display-canvas"
+                  tabindex="0"
+                  aria-label="Image redaction canvas. Drag with pointer or press M to place a centered keyboard redaction box."
+                ></canvas>
                 <div id="compare-layer" class="compare-layer hidden">
                   <div id="compare-original-clip" class="compare-original-clip">
                     <canvas id="compare-original-canvas"></canvas>
@@ -235,6 +308,7 @@
               <button id="btn-compare-curtain" class="seg-btn active" type="button" style="padding:4px 10px;">Curtain Split</button>
               <button id="btn-compare-diff" class="seg-btn" type="button" style="padding:4px 10px;">Pixel Diff Heatmap</button>
               <button id="btn-compare-steg" class="seg-btn" type="button" style="padding:4px 10px;">LSB Steg Plane</button>
+              <button id="btn-compare-ela" class="seg-btn" type="button" style="padding:4px 10px;">High-Pass ELA</button>
               <span id="compare-diff-stat" class="mono hidden" style="font-size:11px;color:#34d399;padding:0 6px;"></span>
             </div>
 
@@ -322,11 +396,14 @@
 
               <div id="scan-candidates-card" class="panel-card hidden" style="margin-top:12px;">
                 <div class="panel-title">
-                  <span>Auto-Scan Detections (<span id="scan-count">0</span>)</span>
+                  <span>Possible Text &amp; Code Regions (<span id="scan-count">0</span>)</span>
                   <div style="display:flex;gap:6px;">
                     <button id="btn-accept-all-scans" class="link-btn" type="button">Redact All</button>
                     <button id="btn-dismiss-scans" class="link-btn" style="color:var(--text-muted);" type="button">Dismiss</button>
                   </div>
+                </div>
+                <div style="font-size:11px;color:var(--text-muted);line-height:1.4;">
+                  Heuristic contrast &amp; barcode detector (no cloud/ML OCR). Inspect each region manually before publishing.
                 </div>
                 <div id="scan-candidates-list" class="layers-list"></div>
               </div>
@@ -338,14 +415,27 @@
                 </div>
                 <div id="steg-metrics-grid" class="steg-grid"></div>
                 <div class="control-row">
-                  <span class="control-label">LSB Bit-Plane Overlay</span>
-                  <div class="segmented" id="steg-plane-segmented" style="grid-template-columns:repeat(5,1fr);">
-                    <button class="seg-btn active" data-steg-plane="off" type="button">Off</button>
-                    <button class="seg-btn" data-steg-plane="all" type="button">RGB</button>
-                    <button class="seg-btn" data-steg-plane="r" type="button">R</button>
-                    <button class="seg-btn" data-steg-plane="g" type="button">G</button>
-                    <button class="seg-btn" data-steg-plane="b" type="button">B</button>
+                  <span class="control-label">Bit-Plane Slicer Overlay</span>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <div class="segmented" id="steg-plane-segmented" style="flex:1;grid-template-columns:repeat(5,1fr);">
+                      <button class="seg-btn active" data-steg-plane="off" type="button">Off</button>
+                      <button class="seg-btn" data-steg-plane="all" type="button">RGB</button>
+                      <button class="seg-btn" data-steg-plane="r" type="button">R</button>
+                      <button class="seg-btn" data-steg-plane="g" type="button">G</button>
+                      <button class="seg-btn" data-steg-plane="b" type="button">B</button>
+                    </div>
+                    <select id="select-bit-plane" class="select-input" style="width:76px;height:28px;padding:0 6px;" title="Bit Plane Index (0=LSB, 7=MSB)">
+                      <option value="0">Bit 0</option>
+                      <option value="1">Bit 1</option>
+                      <option value="2">Bit 2</option>
+                      <option value="3">Bit 3</option>
+                      <option value="4">Bit 4</option>
+                      <option value="5">Bit 5</option>
+                      <option value="6">Bit 6</option>
+                      <option value="7">Bit 7</option>
+                    </select>
                   </div>
+                  <canvas id="forensics-hist-canvas" width="260" height="62" class="hist-canvas" title="RGB &amp; Luminance Distribution Histogram"></canvas>
                 </div>
               </div>
 
@@ -378,11 +468,24 @@
               <div class="panel-card" style="margin-top:12px;">
                 <div class="panel-title">
                   <span>Active Tool Settings</span>
-                  <span id="active-tool-badge" class="mono">Select</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span id="tool-safety-badge" class="safety-badge reversible">Selection</span>
+                    <span id="active-tool-badge" class="mono">Select</span>
+                  </div>
                 </div>
 
                 <div id="tool-security-note" class="security-note safe">
                   Select an existing redaction box to adjust or delete it.
+                </div>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                  <button id="btn-kbd-add-box" class="secondary-btn" type="button" style="justify-content:center;font-size:11.5px;" title="Insert centered redaction box via keyboard (M)">
+                    <span>+ Place Box (M)</span>
+                  </button>
+                  <button id="btn-detect-faces" class="secondary-btn" type="button" style="justify-content:center;font-size:11.5px;" title="Detect faces locally using browser FaceDetector API where supported">
+                    <span data-icon="face"></span>
+                    <span>Detect Faces</span>
+                  </button>
                 </div>
 
                 <div id="ctrl-snap-mode" class="control-row hidden">
@@ -542,6 +645,26 @@
                     <option value="1048576">Under 1 MB</option>
                   </select>
                 </div>
+
+                <div class="control-row" style="margin-top:8px;">
+                  <label class="control-label" for="select-export-maxdim">
+                    <span>Output Scale / DPI Normalize</span>
+                  </label>
+                  <select id="select-export-maxdim" class="select-input">
+                    <option value="0">Original Resolution (1:1)</option>
+                    <option value="1920">Cap Longest Side @ 1920 px</option>
+                    <option value="1280">Cap Longest Side @ 1280 px</option>
+                    <option value="800">Cap Longest Side @ 800 px</option>
+                  </select>
+                </div>
+
+                <div class="toggle-row" style="margin-top:6px;">
+                  <span title="Adds imperceptible CSPRNG noise to LSB bit 0 to break covert screenshot watermarks">Anti-Steg LSB Wash (±1 bit)</span>
+                  <label class="switch">
+                    <input id="toggle-lsb-wash" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
               </div>
 
               <div class="panel-card" style="margin-top:12px;">
@@ -604,6 +727,10 @@
                     <span data-icon="copy"></span>
                     <span>Copy Markdown Audit Summary</span>
                   </button>
+                  <button id="btn-export-encrypt" class="secondary-btn" type="button" style="justify-content:center;height:34px;" disabled>
+                    <span data-icon="lock"></span>
+                    <span>Encrypt Clean Image (AES-256)</span>
+                  </button>
                 </div>
                 <div id="export-verify-box" class="security-note safe hidden"></div>
               </div>
@@ -620,20 +747,28 @@
               <span data-icon="hex" style="width:14px;height:14px;display:inline-flex;"></span>
               <span>Binary Hex &amp; Multi-Format Forensic Vault</span>
             </div>
-            <h1>Inspect &amp; Scrub PDF, SVG, MP4, Audio &amp; Raw Hex</h1>
+            <h1>Inspect &amp; Scrub HEIC, PDF, SVG, MP4, Audio &amp; Raw Hex</h1>
             <p>
-              Strip PDF <span class="mono">/Author</span> &amp; XMP streams without breaking xref tables, neutralize XSS scripts &amp; trackers inside SVGs, scrub GPS from MP4/MOV video boxes, or inspect raw binary offsets.
+              Losslessly strip iPhone HEIC/HEIF/AVIF &amp; GIF EXIF/XMP in-place, scrub PDF <span class="mono">/Author</span> &amp; XMP without breaking xref tables, neutralize SVG scripts/trackers, zero MP4/MOV video boxes, or inspect raw binary offsets.
             </p>
             <div id="vault-dropzone" class="batch-dropzone" style="margin-bottom:18px;">
               <button id="btn-vault-open" class="primary-btn" type="button" style="margin-bottom:8px;">
                 <span data-icon="upload"></span>
-                <span>Open PDF, SVG, MP4, WAV, MP3, or Image</span>
+                <span>Open HEIC, PDF, DOCX, ZIP, SVG, MP4, WAV, MP3, or Image</span>
               </button>
-              <div style="font-size:12px;color:var(--text-secondary);">Or drag and drop any supported file right here</div>
+              <div style="font-size:12px;color:var(--text-secondary);">Or drag and drop any HEIC/AVIF/GIF/TIFF photo, document, OOXML archive, or audio/video file</div>
             </div>
             <div class="vault-samples">
               <div class="vault-samples-label">Load Built-In Multi-Format Samples</div>
               <div class="vault-demo-grid">
+                <button id="btn-vault-demo-heic" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>iPhone .HEIC</span><span class="sample-tag">EXIF + GPS</span></div>
+                  <div class="sample-card-desc">ISO-BMFF HEIC container with GPS &amp; camera EXIF scrubbed in-place.</div>
+                </button>
+                <button id="btn-vault-demo-docx" class="sample-card" type="button">
+                  <div class="sample-card-title"><span>Word .DOCX</span><span class="sample-tag">OOXML + Nested GPS</span></div>
+                  <div class="sample-card-desc">Author, Company, comments, tracker .rels &amp; EXIF photo.</div>
+                </button>
                 <button id="btn-vault-demo-svg" class="sample-card" type="button">
                   <div class="sample-card-title"><span>Untrusted SVG</span><span class="sample-tag">XSS + Beacon</span></div>
                   <div class="sample-card-desc">Script tag, onload handler, RDF &amp; tracker URL.</div>
@@ -647,12 +782,12 @@
                   <div class="sample-card-desc">QuickTime ©xyz GPS coords, Artist &amp; timestamps.</div>
                 </button>
                 <button id="btn-vault-demo-wav" class="sample-card" type="button">
-                  <div class="sample-card-title"><span>WAV Audio</span><span class="sample-tag">RIFF LIST/INFO</span></div>
-                  <div class="sample-card-desc">Embedded Artist, Workstation &amp; Software tags.</div>
+                  <div class="sample-card-title"><span>WAV Audio</span><span class="sample-tag">RIFF + Waveform</span></div>
+                  <div class="sample-card-desc">1.5s playable PCM waveform + ARTIST/Software tags.</div>
                 </button>
                 <button id="btn-vault-demo-jpg" class="sample-card" type="button">
                   <div class="sample-card-title"><span>JPEG + EOF</span><span class="sample-tag">EXIF + Trailing</span></div>
-                  <div class="sample-card-desc">GPS EXIF, XMP &amp; 48B appended past EOI marker.</div>
+                  <div class="sample-card-desc">GPS EXIF, XMP &amp; payload appended past EOI marker.</div>
                 </button>
               </div>
             </div>
@@ -668,9 +803,11 @@
                   </div>
                   <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                     <span id="vault-risk-pill" class="status-pill clean">Clean</span>
+                    <button id="btn-vault-show-samples" class="secondary-btn" type="button">Samples</button>
                     <button id="btn-vault-open-new" class="secondary-btn" type="button">Load Another</button>
                     <button id="btn-vault-scrub" class="primary-btn" type="button">Scrub Binary Metadata</button>
                     <button id="btn-vault-download-clean" class="secondary-btn" type="button" disabled>Download Clean</button>
+                    <button id="btn-vault-encrypt" class="secondary-btn" type="button" disabled>Encrypt (AES)</button>
                   </div>
                 </div>
                 <div class="hash-chip">
@@ -678,6 +815,39 @@
                   <span id="vault-sha256" class="mono" style="max-width:none;">—</span>
                 </div>
                 <div id="vault-scrub-proof" class="security-note safe hidden"></div>
+              </div>
+
+              <div id="vault-posture-card" class="panel-card">
+                <div class="panel-title">
+                  <span>Privacy Threat Posture</span>
+                  <span id="vault-posture-score" class="mono">—</span>
+                </div>
+                <div id="vault-posture-bars" class="posture-bars"></div>
+              </div>
+
+              <div id="vault-audio-card" class="panel-card hidden">
+                <div class="panel-title">
+                  <span>WAV Audio Waveform &amp; Voice Censor</span>
+                  <span id="vault-audio-meta" class="mono">—</span>
+                </div>
+                <canvas id="vault-wav-canvas" width="600" height="92" class="wav-canvas"></canvas>
+                <audio id="vault-audio-player" controls style="width:100%;height:32px;"></audio>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+                  <div class="segmented" id="vault-wav-mode-seg" style="width:210px;">
+                    <button class="seg-btn active" data-wav-mode="silence" type="button">Silence</button>
+                    <button class="seg-btn" data-wav-mode="beep" type="button">1 kHz Beep</button>
+                  </div>
+                  <button id="btn-vault-apply-audio" class="primary-btn" type="button" disabled>Censor Selected Spans &amp; Scrub</button>
+                </div>
+                <div id="vault-audio-ranges-list" style="font-size:11.5px;color:var(--text-secondary);"></div>
+              </div>
+
+              <div id="vault-archive-card" class="panel-card hidden">
+                <div class="panel-title">
+                  <span>OOXML / ZIP Container Tree</span>
+                  <span id="vault-archive-count" class="mono">—</span>
+                </div>
+                <div id="vault-archive-list" class="meta-list" style="max-height:240px;"></div>
               </div>
 
               <div id="vault-byte-map-card" class="panel-card hidden">
@@ -725,6 +895,94 @@
         </div>
       </section>
 
+      <!-- Secrets, PII, CSV/JSON & Unicode Watermark Sanitizer View -->
+      <section id="view-dlp" class="batch-view hidden">
+        <div class="batch-container" style="max-width:1200px;">
+          <div class="batch-hero">
+            <div>
+              <h2>Secrets, PII &amp; Unicode Watermark Sanitizer</h2>
+              <p>Detect and scrub API keys, JWTs, Luhn-verified cards, DB URIs, emails, IPs, CSV columns, zero-width LLM watermarks, and Trojan-Source BiDi characters strictly in local memory.</p>
+            </div>
+            <div class="batch-toolbar">
+              <button id="btn-dlp-demo-text" class="secondary-btn" type="button">Load Secrets Sample</button>
+              <button id="btn-dlp-demo-csv" class="secondary-btn" type="button">Load HR CSV Sample</button>
+              <button id="btn-dlp-upload" class="secondary-btn" type="button">Open .env / CSV / JSON / Log</button>
+              <button id="btn-dlp-clear" class="secondary-btn" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div class="panel-card" style="flex-direction:row;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              <div class="segmented" id="dlp-mode-segmented" style="width:280px;">
+                <button class="seg-btn active" data-dlp-mode="text" type="button">Text / Logs / .env</button>
+                <button class="seg-btn" data-dlp-mode="csv" type="button">CSV Columns</button>
+                <button class="seg-btn" data-dlp-mode="json" type="button">JSON Tree</button>
+              </div>
+              <div class="segmented" id="dlp-strategy-segmented" style="width:320px;">
+                <button class="seg-btn active" data-strategy="pseudonym" type="button">&lt;TAG_01&gt;</button>
+                <button class="seg-btn" data-strategy="mask" type="button">Mask ••</button>
+                <button class="seg-btn" data-strategy="label" type="button">[REDACTED]</button>
+                <button class="seg-btn" data-strategy="hash" type="button">Hash TOK</button>
+              </div>
+            </div>
+            <label class="toggle-row" style="gap:10px;cursor:pointer;">
+              <span>Strip Zero-Width &amp; Trojan BiDi</span>
+              <span class="switch">
+                <input id="chk-dlp-unicode" type="checkbox" checked />
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>
+
+          <div class="batch-kpi-row">
+            <div class="kpi-card">
+              <div class="kpi-label">Critical Secrets</div>
+              <div id="dlp-kpi-crit" class="kpi-val danger">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">High Risk PII / Tokens</div>
+              <div id="dlp-kpi-high" class="kpi-val">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Telemetry / Rows</div>
+              <div id="dlp-kpi-med" class="kpi-val">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Invisible Unicode Traps</div>
+              <div id="dlp-kpi-uni" class="kpi-val accent">0</div>
+            </div>
+          </div>
+
+          <div id="dlp-csv-card" class="panel-card hidden">
+            <div class="panel-title"><span>CSV Column Anonymization Matrix</span></div>
+            <div id="dlp-csv-cols" class="csv-col-grid"></div>
+          </div>
+
+          <div class="dlp-split-grid">
+            <div class="panel-card">
+              <div class="panel-title"><span>Raw Input (Logs, Prompts, .env, CSV, JSON)</span></div>
+              <textarea id="dlp-input-text" class="dlp-textarea mono" placeholder="Paste sensitive logs, .env files, stack traces, JSON payloads, or CSV exports here — zero network requests leave your browser..."></textarea>
+            </div>
+            <div class="panel-card">
+              <div class="panel-title">
+                <span>Sanitized Safe Output</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button id="btn-dlp-copy" class="secondary-btn" type="button" style="height:26px;padding:0 10px;">Copy Clean</button>
+                  <button id="btn-dlp-download" class="primary-btn" type="button" style="height:26px;padding:0 10px;">Save File</button>
+                  <button id="btn-dlp-download-map" class="secondary-btn" type="button" style="height:26px;padding:0 10px;">Legend .json</button>
+                </div>
+              </div>
+              <textarea id="dlp-output-text" class="dlp-textarea mono" readonly placeholder="Redacted safe output appears instantaneously here..."></textarea>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-title"><span>Detected Findings &amp; Mute Controls</span></div>
+            <div id="dlp-findings-list" class="meta-list" style="max-height:300px;"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- Batch Metadata Scrub View -->
       <section id="view-batch" class="batch-view hidden">
         <div class="batch-container">
@@ -732,7 +990,7 @@
             <div>
               <h2>Multi-Format Batch Privacy Scrubber</h2>
               <p>
-                Strips metadata across JPEG, PNG, WebP, SVG (XSS/Trackers), PDF (/Info + XMP), MP4/MOV, WAV, and MP3 client-side.
+                Strips metadata across HEIC/HEIF, AVIF, GIF, JPEG, PNG, WebP, DOCX/OOXML, SVG (XSS/Trackers), PDF (/Info + XMP), MP4/MOV, WAV, and MP3 client-side.
               </p>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -816,7 +1074,7 @@
           </div>
 
           <div id="batch-dropzone" class="batch-dropzone">
-            <div style="font-weight:600;margin-bottom:4px;">Drop JPEG, PNG, WebP, SVG, PDF, MP4, WAV, or MP3 files here</div>
+            <div style="font-weight:600;margin-bottom:4px;">Drop HEIC, AVIF, GIF, JPEG, PNG, WebP, DOCX, SVG, PDF, MP4, WAV, or MP3 files here</div>
             <div style="font-size:12px;color:var(--text-secondary);">Everything runs in your browser memory — nothing leaves your device.</div>
           </div>
 
@@ -824,6 +1082,49 @@
         </div>
       </section>
     </main>
+
+    <footer id="app-footer" class="app-footer">
+      <div class="footer-group">
+        <strong>NullTrace v3.0</strong>
+        <span>· Browser-Enforced Zero Network (<code class="mono">CSP connect-src 'none'</code>)</span>
+      </div>
+      <div class="footer-links">
+        <button id="btn-footer-trust" class="footer-link-btn" type="button">How It Works &amp; Honest Limits</button>
+        <a href="https://github.com/plainaditya/Random" target="_blank" rel="noopener noreferrer">View Source (GitHub)</a>
+        <a href="LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Trust, Privacy & Honest Forensic Limits Modal -->
+  <div id="trust-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="trust-title">
+    <div class="modal-card" style="width:min(620px,100%);">
+      <div class="modal-head">
+        <h3 id="trust-title">Privacy Architecture &amp; Honest Forensic Limits</h3>
+        <button id="btn-close-trust" class="icon-btn" type="button" aria-label="Close privacy dialog">✕</button>
+      </div>
+      <div class="modal-body" style="max-height:74vh;overflow:auto;">
+        <div class="security-note safe">
+          <strong>Zero-Network Guarantee:</strong> NullTrace sets a strict <code class="mono">Content-Security-Policy: connect-src 'none'</code> header meta rule. Any outbound <code class="mono">fetch()</code>, XHR, or WebSocket attempt is blocked by your browser engine.
+        </div>
+        <h4 style="margin:6px 0 2px;font-size:13px;">What We Do &amp; Do Not Do</h4>
+        <ul class="limit-list">
+          <li>All image decoding, canvas redaction, binary HEIC/JPEG/PNG/PDF/DOCX/MP4 scrubbing, AES-256-GCM encryption, and hex inspection happen locally in RAM.</li>
+          <li>Preferences stored in <code class="mono">localStorage</code> (key <code class="mono">nulltrace_ui_prefs_v1</code>) save only theme, default export format, compression quality, snap style, and tour dismissal — never file names, file bytes, keys, or passphrases.</li>
+        </ul>
+        <h4 style="margin:6px 0 2px;font-size:13px;">Honest Forensic Scope &amp; Limitations</h4>
+        <ul class="limit-list">
+          <li><strong>Redaction Reversibility:</strong> Block Pixelation, Solid Blackout, and Cryptographic Noise permanently replace source RGB pixels before flattening. Gaussian Blur and Low-Density Mosaic can leak information against specialized neural deblurring attacks and are labeled Reversible / Lower-Strength.</li>
+          <li><strong>PDF Incrementals &amp; Embedded Assets:</strong> Binary PDF sanitization neutralizes <code class="mono">/Info</code> and XMP packets while preserving xref byte offsets. Encrypted PDFs, historical incremental update revisions (<code class="mono">%%EOF</code> chains), or nested images inside PDF streams may retain prior bytes — inspect Raw Hex in the Vault to verify.</li>
+          <li><strong>MP4 / MOV &amp; HEIC / HEIF In-Place Scrubbing:</strong> Overwritten <code class="mono">udta</code>/<code class="mono">meta</code>/<code class="mono">uuid</code> atom payloads in MP4 and EXIF/XMP item spans in HEIC are overwritten with <code class="mono">0x00</code> bytes rather than shifted, leaving no cleartext recovery inside free space.</li>
+          <li><strong>Screenshot Heuristic Scanner:</strong> Client-side Auto-Scan detects QR matrices, 1D barcode patterns, and high-contrast possible text lines — it does <em>not</em> include a full offline neural OCR engine; always review redactions visually before publishing.</li>
+        </ul>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px solid var(--border-subtle);">
+          <a href="https://github.com/plainaditya/Random" target="_blank" rel="noopener noreferrer" class="secondary-btn" style="text-decoration:none;">Audit Source on GitHub</a>
+          <button id="btn-trust-done" class="primary-btn" type="button">Close</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Shortcuts Modal -->
@@ -847,6 +1148,7 @@
         <div class="shortcut-row"><span>Text Callout</span><kbd>T</kbd></div>
         <div class="shortcut-row"><span>Step Badge</span><kbd>S</kbd></div>
         <div class="shortcut-row"><span>Crop Image</span><kbd>C</kbd></div>
+        <div class="shortcut-row"><span>Place Centered Box</span><kbd>M</kbd></div>
         <div class="shortcut-row"><span>Command Palette</span><kbd>Ctrl+K</kbd></div>
         <div class="shortcut-row"><span>Duplicate Layer</span><kbd>Ctrl+D</kbd></div>
         <div class="shortcut-row"><span>Nudge Layer</span><kbd>Arrows</kbd></div>
@@ -864,6 +1166,46 @@
     </div>
   </div>
 
+  <!-- Encrypted AES-256-GCM Vault Modal -->
+  <div id="crypto-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="crypto-title">
+    <div class="modal-card" style="width:min(520px,100%);">
+      <div class="modal-head">
+        <h3 id="crypto-title">Zero-Knowledge AES-256-GCM Package Vault</h3>
+        <button id="btn-close-crypto" class="icon-btn" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="segmented" style="grid-template-columns:1fr 1fr;">
+          <button id="crypto-tab-encrypt" class="seg-btn active" type="button">Encrypt &amp; Lock Output</button>
+          <button id="crypto-tab-decrypt" class="seg-btn" type="button">Decrypt .ntenc Package</button>
+        </div>
+
+        <div id="crypto-pane-encrypt" style="display:flex;flex-direction:column;gap:10px;">
+          <div id="crypto-target-info" class="security-note">Loading payload...</div>
+          <input id="input-crypto-pass-enc" class="text-input" type="password" placeholder="Set strong passphrase (PBKDF2 250,000 rounds)..." />
+          <input id="input-crypto-pass-confirm" class="text-input" type="password" placeholder="Confirm passphrase..." />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <button id="btn-crypto-download-ntenc" class="secondary-btn" type="button" style="justify-content:center;">Save .ntenc Envelope</button>
+            <button id="btn-crypto-download-html" class="primary-btn" type="button" style="justify-content:center;">Save Offline .html Unlock</button>
+          </div>
+        </div>
+
+        <div id="crypto-pane-decrypt" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+          <button id="btn-crypto-open-ntenc" class="secondary-btn" type="button" style="justify-content:center;">Choose .ntenc Encrypted File</button>
+          <div id="crypto-dec-file-label" class="mono" style="font-size:11.5px;color:var(--text-secondary);">No .ntenc file loaded</div>
+          <input id="input-crypto-pass-dec" class="text-input" type="password" placeholder="Enter decryption passphrase..." />
+          <button id="btn-crypto-decrypt" class="primary-btn" type="button" style="justify-content:center;">Decrypt &amp; Verify GCM Auth Tag</button>
+          <div id="crypto-dec-result" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+            <div id="crypto-dec-summary" class="security-note safe"></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button id="btn-crypto-dec-download" class="secondary-btn" type="button" style="justify-content:center;">Download File</button>
+              <button id="btn-crypto-dec-open" class="primary-btn" type="button" style="justify-content:center;">Open in NullTrace</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Raw XMP Modal -->
   <div id="xmp-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="xmp-title">
     <div class="modal-card" style="width:min(640px,100%);">
@@ -877,20 +1219,33 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <input id="file-input-single" type="file" accept="image/png,image/jpeg,image/webp,image/*" class="hidden" />
-  <input id="file-input-batch" type="file" multiple accept="image/*,.svg,.pdf,.mp4,.mov,.m4a,.wav,.mp3" class="hidden" />
-  <input id="file-input-vault" type="file" accept="image/*,.svg,.pdf,.mp4,.mov,.m4a,.wav,.mp3" class="hidden" />
+  <input id="file-input-single" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.heic,.heif,.avif,.bmp,.tif,.tiff,image/*" class="hidden" />
+  <input id="file-input-fast-scrub" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.heic,.heif,.avif,image/*" class="hidden" />
+  <input id="file-input-batch" type="file" multiple accept="image/*,.heic,.heif,.avif,.gif,.bmp,.tif,.tiff,.svg,.pdf,.docx,.xlsx,.pptx,.zip,.mp4,.mov,.m4a,.wav,.mp3,.csv,.json" class="hidden" />
+  <input id="file-input-vault" type="file" accept="image/*,.heic,.heif,.avif,.gif,.bmp,.tif,.tiff,.svg,.pdf,.docx,.xlsx,.pptx,.zip,.mp4,.mov,.m4a,.wav,.mp3" class="hidden" />
   <input id="file-input-template" type="file" accept=".json,application/json" class="hidden" />
+  <input id="file-input-dlp" type="file" accept=".txt,.env,.log,.csv,.json,.md,.xml,.yaml,.yml" class="hidden" />
+  <input id="file-input-ntenc" type="file" accept=".ntenc,.json" class="hidden" />
 
   <script defer src="src/core/crc32.js"></script>
+  <script defer src="src/core/inflate.js"></script>
   <script defer src="src/core/zip.js"></script>
   <script defer src="src/core/metadata.js"></script>
+  <script defer src="src/core/heicForensics.js"></script>
   <script defer src="src/core/mediaForensics.js"></script>
   <script defer src="src/core/pdfForensics.js"></script>
   <script defer src="src/core/svgSanitizer.js"></script>
+  <script defer src="src/core/zipForensics.js"></script>
+  <script defer src="src/core/dlpScanner.js"></script>
   <script defer src="src/core/stegAnalyzer.js"></script>
+  <script defer src="src/core/pixelForensics.js"></script>
+  <script defer src="src/core/audioForensics.js"></script>
+  <script defer src="src/core/cryptoVault.js"></script>
   <script defer src="src/core/smartSnap.js"></script>
   <script defer src="src/core/autoDetect.js"></script>
+  <script defer src="src/core/faceDetect.js"></script>
+  <script defer src="src/core/prefs.js"></script>
+  <script defer src="src/core/workerBridge.js"></script>
   <script defer src="src/core/hexInspector.js"></script>
   <script defer src="src/core/geoGazetteer.js"></script>
   <script defer src="src/core/reportGenerator.js"></script>
@@ -899,6 +1254,10 @@
   <script defer src="src/ui/icons.js"></script>
   <script defer src="src/ui/commandPalette.js"></script>
   <script defer src="src/ui/vaultView.js"></script>
+  <script defer src="src/ui/dlpView.js"></script>
+  <script defer src="src/ui/cryptoModal.js"></script>
+  <script defer src="src/ui/exportController.js"></script>
+  <script defer src="src/ui/batchView.js"></script>
   <script defer src="src/ui/app.js"></script>
   <script defer src="src/ui/main.js"></script>
 </body>

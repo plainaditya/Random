@@ -172,3 +172,18 @@ test('supports ellipse avatar mask hit-testing, resize, and normalized redaction
   assert.equal(scaled[2].points[0].x, 1000);
   assert.equal(scaled[2].points[0].y, 500);
 });
+
+test('HistoryStack enforces default 30-entry undo cap and clear() shreds entries', () => {
+  const h = new HistoryStack({ sourceCanvas: { id: 0 }, layers: [] });
+  assert.equal(h.limit, 30);
+  for (let i = 1; i <= 40; i++) {
+    h.push({ sourceCanvas: { id: i }, layers: [{ id: i }] });
+  }
+  assert.equal(h.entries.length, 30);
+  assert.equal(h.current().sourceCanvas.id, 40);
+
+  h.clear();
+  assert.equal(h.entries.length, 0);
+  assert.equal(h.index, -1);
+  assert.equal(h.canUndo(), false);
+});
